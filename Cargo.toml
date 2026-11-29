@@ -38,3 +38,7 @@ missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 all = "warn"
+
+# cap-std requires this native-path fallback inside Windows AppContainer.
+[patch.crates-io]
+winx = { git = "https://github.com/pichi-vm/winx", rev = "94b54bdfc22d55e07ce297a31b2f112c0bcd15f3" }

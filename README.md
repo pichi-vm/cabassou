@@ -30,6 +30,18 @@ measurements. Windows runs native library, transport and sandbox checks. Stock
 QEMU has no ALPC binding, so these runs do not establish QEMU interoperability
 on Windows.
 
+Windows filesystem confinement currently uses a small `winx` patch: AppContainer
+can resolve an open handle's native path but may refuse DOS volume-name lookup.
+The patch preserves the handle-based lookup without widening export permissions.
+It is pinned in this workspace's `Cargo.toml` until available upstream. Cargo only
+applies patches from the root workspace, so consumers building the standalone
+binaries as Git dependencies must include the same override:
+
+```toml
+[patch.crates-io]
+winx = { git = "https://github.com/pichi-vm/winx", rev = "94b54bdfc22d55e07ce297a31b2f112c0bcd15f3" }
+```
+
 For a local guest run, build the backends and report validator, then cross-build
 the static Linux probe using Rust's bundled linker:
 

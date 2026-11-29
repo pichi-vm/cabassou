@@ -40,6 +40,7 @@ rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+winx = "0.36.4"
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",

@@ -948,31 +948,9 @@ mod passthrough {
 
     #[cfg(windows)]
     fn directory_path(dir: &Dir) -> io::Result<PathBuf> {
-        use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
-        use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
-        let mut path = vec![0u16; 256];
-        loop {
-            // SAFETY: cap-std holds this directory without FILE_SHARE_DELETE,
-            // so the resolved parent cannot be renamed during the operation.
-            // The owning handle and output slice remain live for this call.
-            #[allow(unsafe_code)]
-            let count = unsafe {
-                GetFinalPathNameByHandleW(
-                    dir.as_raw_handle(),
-                    path.as_mut_ptr(),
-                    path.len() as u32,
-                    0,
-                )
-            } as usize;
-            if count == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if count < path.len() {
-                path.truncate(count);
-                return Ok(std::ffi::OsString::from_wide(&path).into());
-            }
-            path.resize(count + 1, 0);
-        }
+        // The retained parent cannot be renamed while cap-std owns it without
+        // FILE_SHARE_DELETE. Use the same path resolution as cap-std itself.
+        winx::file::get_file_path(&dir.try_clone()?.into_std_file())
     }
 
     #[cfg(windows)]
