@@ -1,0 +1,32 @@
+[package]
+name = "cabassou-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Vhost-user device server with Unix and Windows ALPC transports"
+
+[dependencies]
+cabassou-virtio.workspace = true
+vm-memory.workspace = true
+arc-swap = "1"
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["uio", "poll", "event"] }
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+uuid.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Security", "Win32_System_Threading", "Win32_System_Memory", "Win32_System_Diagnostics_Debug", "Win32_Foundation"] }
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

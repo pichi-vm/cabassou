@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo check --workspace --all-targets --all-features
+      - run: cargo test --workspace --all-features
+      - run: cargo clippy --workspace --all-targets --all-features
+      - run: python scripts/check-boundaries.py
+      - name: Install QEMU on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86
+      - name: Install QEMU on macOS
+        if: runner.os == 'macOS'
+        run: brew list qemu || brew install qemu
+      - name: Build standalone backends
+        run: cargo build --workspace --all-features
+      - name: QEMU device integration
+        if: runner.os != 'Windows'
+        run: python3 tests/qemu.py
+      # Stock QEMU has no ALPC vhost-user binding. Windows executes native
+      # transport and library tests above; it is not labelled QEMU-qualified.

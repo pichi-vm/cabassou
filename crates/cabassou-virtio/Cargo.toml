@@ -1,0 +1,15 @@
+[package]
+name = "cabassou-virtio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Owning virtio device and queue lifecycles"
+
+[dependencies]
+log.workspace = true
+thiserror.workspace = true
+vm-memory.workspace = true
+
+[lints]
+workspace = true

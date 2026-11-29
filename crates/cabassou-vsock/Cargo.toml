@@ -1,0 +1,32 @@
+[package]
+name = "cabassou-vsock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+binary = ["dep:argh", "dep:env_logger", "dep:cabassou-protocol", "dep:cabassou-sandbox"]
+
+[[bin]]
+name = "cabassou-vsock"
+path = "src/main.rs"
+required-features = ["binary"]
+
+[dependencies]
+argh = { workspace = true, optional = true }
+env_logger = { workspace = true, optional = true }
+cabassou-protocol = { workspace = true, optional = true }
+cabassou-sandbox = { workspace = true, optional = true }
+cabassou-virtio = { workspace = true }
+log = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+socket2 = "0.6"
+
+[target.'cfg(unix)'.dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,53 @@
+[package]
+name = "cabassou-console"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "Reusable virtio-console backend"
+
+[features]
+default = []
+binary = ["dep:argh", "dep:env_logger", "dep:cabassou-protocol", "dep:cabassou-sandbox"]
+
+[[bin]]
+name = "cabassou-console"
+path = "src/main.rs"
+required-features = ["binary"]
+
+[dependencies]
+argh = { workspace = true, optional = true }
+env_logger = { workspace = true, optional = true }
+cabassou-protocol = { workspace = true, optional = true }
+cabassou-sandbox = { workspace = true, optional = true }
+interprocess = "=2.4.7"
+cabassou-virtio.workspace = true
+vm-memory.workspace = true
+log.workspace = true
+thiserror.workspace = true
+
+# Named-port host backends are inherited pipe ends. Unix adopts a file
+# descriptor (nix: dup + O_NONBLOCK on our own copy); Windows adopts a handle
+# (DuplicateHandle + PeekNamedPipe-before-ReadFile). Both stay behind
+# `cfg(unix)` / `cfg(windows)` so the portable core builds everywhere.
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["poll", "user"] }
+
+[target.'cfg(windows)'.dependencies]
+win-custody = "=0.1.2"
+widestring = "1"
+winx = "=0.36.4"
+windows-sys = { workspace = true, features = [
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

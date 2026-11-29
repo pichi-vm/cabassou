@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
+[package]
+name = "cabassou-fs"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "Reusable virtio-fs backend"
+
+[features]
+default = []
+binary = ["dep:argh", "dep:env_logger", "dep:cabassou-protocol", "dep:cabassou-sandbox"]
+
+[[bin]]
+name = "cabassou-fs"
+path = "src/main.rs"
+required-features = ["binary"]
+
+[dependencies]
+argh = { workspace = true, optional = true }
+env_logger = { workspace = true, optional = true }
+cabassou-protocol = { workspace = true, optional = true }
+cabassou-sandbox = { workspace = true, optional = true }
+cabassou-virtio.workspace = true
+vm-memory.workspace = true
+log.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+cap-std = "4.0.3"
+cap-fs-ext = "4.0.3"
+
+# Safe host-syscall wrappers for the Unix passthrough (xattr, fallocate,
+# SEEK_DATA/HOLE, renameat2, mkfifo). Windows uses std plus a few Win32 calls.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+
+# macOS has no rustix `mknodat`, and its `fallocate` extends the file. FIFO
+# creation and KEEP_SIZE/punch go through libc.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

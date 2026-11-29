@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
+[package]
+name = "cabassou-blk"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "Reusable virtio-blk backend"
+
+[features]
+default = []
+binary = ["dep:argh", "dep:env_logger", "dep:cabassou-protocol", "dep:cabassou-sandbox"]
+
+[[bin]]
+name = "cabassou-blk"
+path = "src/main.rs"
+required-features = ["binary"]
+
+[dependencies]
+argh = { workspace = true, optional = true }
+env_logger = { workspace = true, optional = true }
+cabassou-protocol = { workspace = true, optional = true }
+cabassou-sandbox = { workspace = true, optional = true }
+imago.workspace = true
+cabassou-virtio.workspace = true
+vm-memory.workspace = true
+log.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+imago.workspace = true
+tempfile.workspace = true
