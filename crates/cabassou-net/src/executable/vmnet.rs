@@ -355,6 +355,25 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "dedicated privileged process with CABASSOU_VMNET_INTERFACE"]
+    fn acquired_interface_survives_confinement() {
+        let interface = std::env::var("CABASSOU_VMNET_INTERFACE").unwrap();
+        let backend = VmnetBackend::open(&interface).unwrap();
+        // SAFETY: the CI invocation runs only this test in a disposable process.
+        // vmnet callbacks are trusted resource work; Seatbelt covers the process.
+        let _restricted = unsafe { cabassou_sandbox::Policy::new().restrict() }.unwrap();
+        let mut frame = [0u8; 64];
+        frame[..6].fill(0xff);
+        frame[6..12].copy_from_slice(&[2, 0, 0, 0, 0, 1]);
+        frame[12..14].copy_from_slice(&0x88b5u16.to_be_bytes());
+        for _ in 0..2 {
+            backend.send(&frame).unwrap();
+            backend.reset().unwrap();
+        }
+        drop(backend);
+    }
+
+    #[test]
     fn empty_physical_rejected() {
         let err = VmnetBackend::open("").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);

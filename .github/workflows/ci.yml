@@ -31,6 +31,12 @@ jobs:
       - name: Compile network fuzz targets
         if: matrix.os == 'ubuntu-24.04'
         run: cargo check --manifest-path fuzz/Cargo.toml --bins --locked
+      - name: Native vmnet owner under Seatbelt
+        if: runner.os == 'macOS'
+        run: |
+          test_bin=$(cargo test -p cabassou-net --bin cabassou-net --features binary --no-run --message-format=json | python3 -c 'import sys,json; print(next(x["executable"] for x in map(json.loads,sys.stdin) if x.get("executable")))')
+          interface=$(route -n get default | awk '/interface:/{print $2}')
+          sudo env CABASSOU_VMNET_INTERFACE="$interface" "$test_bin" --exact vmnet::tests::acquired_interface_survives_confinement --ignored --nocapture
       - name: Install QEMU build dependencies on Linux
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libglib2.0-dev libpixman-1-dev ninja-build python3-venv cpio
