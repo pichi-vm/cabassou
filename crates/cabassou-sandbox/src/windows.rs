@@ -667,6 +667,46 @@ mod tests {
             "relative file creation"
         );
         if granted {
+            use std::os::windows::ffi::OsStringExt;
+            for (label, flags) in [("DOS", VOLUME_NAME_DOS), ("NT", VOLUME_NAME_NT)] {
+                let mut buffer = vec![0u16; 32768];
+                let len = unsafe {
+                    GetFinalPathNameByHandleW(
+                        root.as_raw_handle(),
+                        buffer.as_mut_ptr(),
+                        buffer.len() as u32,
+                        flags,
+                    )
+                };
+                if len == 0 {
+                    eprintln!("{label} path query: {:?}", io::Error::last_os_error());
+                    continue;
+                }
+                assert!((len as usize) < buffer.len());
+                let path = OsString::from_wide(&buffer[..len as usize]);
+                eprintln!("{label} path query: {path:?}");
+                if flags == VOLUME_NAME_NT {
+                    for prefix in [r"\\?\GLOBALROOT", r"\\.\GLOBALROOT"] {
+                        let mut path = OsString::from(prefix);
+                        path.push(OsString::from_wide(&buffer[..len as usize]));
+                        let path = std::path::PathBuf::from(path);
+                        eprintln!(
+                            "enumeration {path:?}: {:?}",
+                            std::fs::read_dir(&path).map(|entries| entries
+                                .map(|e| e.map(|e| e.file_name()))
+                                .collect::<io::Result<Vec<_>>>())
+                        );
+                        eprintln!(
+                            "creation {path:?}: {:?}",
+                            std::fs::create_dir(path.join("probe"))
+                        );
+                        eprintln!(
+                            "remove {path:?}: {:?}",
+                            std::fs::remove_dir(path.join("probe"))
+                        );
+                    }
+                }
+            }
             let entries = root.entries().expect("enumerate granted directory");
             assert_eq!(entries.collect::<io::Result<Vec<_>>>().unwrap().len(), 2);
             root.create_dir("child").expect("create granted directory");
@@ -807,6 +847,25 @@ mod tests {
         let mut response = [0; 7];
         stream.read_exact(&mut response).unwrap();
         assert_eq!(&response, b"network");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        eprintln!("AppContainer listener bound port {port}");
+        std::io::Write::write_all(&mut stream, &port.to_le_bytes()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        loop {
+            match listener.accept() {
+                Ok((_, address)) => {
+                    eprintln!("AppContainer accepted {address}");
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(std::time::Instant::now() < deadline, "inbound deadline");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("AppContainer accept: {error}"),
+            }
+        }
     }
 
     #[test]
@@ -849,6 +908,13 @@ mod tests {
                     let mut bytes = [0; 7];
                     stream.read_exact(&mut bytes).unwrap();
                     std::io::Write::write_all(&mut stream, &bytes).unwrap();
+                    let mut port = [0; 2];
+                    stream.read_exact(&mut port).unwrap();
+                    let address =
+                        std::net::SocketAddr::from(([127, 0, 0, 1], u16::from_le_bytes(port)));
+                    let inbound =
+                        std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2));
+                    eprintln!("AppContainer inbound connection: {inbound:?}");
                     accepted = true;
                     break;
                 }
