@@ -438,3 +438,7 @@ impl<B: Backend> Device<B, Quiesced> {
 fn invalid(message: &str) -> ActivateError {
     ActivateError::InvalidConfig(message.into())
 }
+
+#[cfg(test)]
+#[path = "lifecycle/tests.rs"]
+mod tests;

@@ -1,0 +1,129 @@
+// SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::lifecycle::{Backend, Device};
+use crate::{
+    ActivateError, DeviceJoinError, VirtioActivate, VirtioDeviceHandle, VirtioDeviceHost,
+    VirtioRunToken,
+};
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+
+#[derive(Debug, Default)]
+struct Host {
+    workers: Arc<AtomicUsize>,
+    attempts: AtomicUsize,
+    fail_after: Option<usize>,
+}
+impl VirtioDeviceHost for Host {
+    fn spawn(
+        &self,
+        run: Box<dyn FnOnce(VirtioRunToken) -> Result<(), DeviceJoinError> + Send>,
+    ) -> Result<VirtioDeviceHandle, ActivateError> {
+        if self.fail_after == Some(self.attempts.fetch_add(1, Ordering::Relaxed)) {
+            return Err(io::Error::other("injected spawn refusal").into());
+        }
+        self.workers.fetch_add(1, Ordering::AcqRel);
+        let workers = Arc::clone(&self.workers);
+        let stop = Arc::new(AtomicBool::new(false));
+        let token = Arc::clone(&stop);
+        let join = std::thread::spawn(move || {
+            let result = run(VirtioRunToken::from_fn(move || {
+                token.load(Ordering::Acquire)
+            }));
+            workers.fetch_sub(1, Ordering::AcqRel);
+            result
+        });
+        Ok(VirtioDeviceHandle::new(
+            move || stop.store(true, Ordering::Release),
+            move || join.join().unwrap_or(Err(DeviceJoinError::Panicked)),
+        ))
+    }
+}
+
+#[derive(Debug)]
+struct Gated {
+    entered: mpsc::Sender<()>,
+    release: Option<mpsc::Receiver<()>>,
+    workers: Arc<AtomicUsize>,
+    resets: Arc<AtomicUsize>,
+}
+impl Drop for Gated {
+    fn drop(&mut self) {
+        assert_eq!(
+            self.workers.load(Ordering::Acquire),
+            0,
+            "backend dropped before worker retirement"
+        );
+    }
+}
+impl Backend for Gated {
+    const DEVICE_ID: u32 = 2;
+    const CONFIG_SIZE: usize = 0;
+    fn queue_max_sizes(&self) -> &[u16] {
+        &[]
+    }
+    fn features(&self) -> u64 {
+        0
+    }
+    fn activate(
+        &mut self,
+        mut activation: crate::lifecycle::Activation<'_>,
+    ) -> Result<(), ActivateError> {
+        let entered = self.entered.clone();
+        let release = self.release.take().unwrap();
+        activation.spawn(
+            None,
+            Box::new(move |token| {
+                entered.send(()).unwrap();
+                release.recv().unwrap(); // an admitted blocking backend operation
+                while !token.is_shutdown_requested() {
+                    token.checkpoint();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(())
+            }),
+        )
+    }
+    fn read_config(&self, _: u64, _: &mut [u8]) {}
+    fn write_config(&mut self, _: u64, _: &[u8]) {}
+    fn reset(&mut self) -> Result<(), ActivateError> {
+        self.resets.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+#[test]
+fn drain_timeout_retains_owner_until_admitted_io_finishes() {
+    let host = Arc::new(Host::default());
+    let (entered, wait) = mpsc::channel();
+    let (release, gated) = mpsc::channel();
+    let resets = Arc::new(AtomicUsize::new(0));
+    let device = Device::new(Gated {
+        entered,
+        release: Some(gated),
+        workers: host.workers.clone(),
+        resets: resets.clone(),
+    });
+    let device = device
+        .configure(0)
+        .unwrap()
+        .start(VirtioActivate::with_host(vec![], vec![], host.clone()))
+        .unwrap();
+    wait.recv_timeout(Duration::from_secs(2)).unwrap();
+    let (device, _) = device.request_quiesce().finish(Duration::ZERO).unwrap_err();
+    assert_eq!(host.workers.load(Ordering::Acquire), 1);
+    assert_eq!(resets.load(Ordering::Relaxed), 0);
+    release.send(()).unwrap();
+    let device = device.finish(Duration::from_secs(2)).unwrap();
+    let device = device.resume().unwrap();
+    drop(device); // dropping a running owner also retires before backend Drop
+    assert_eq!(host.workers.load(Ordering::Acquire), 0);
+}
