@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use argh::FromArgs;
+use cabassou_net::NetworkResources;
+#[path = "executable/host.rs"]
+mod host;
 use cabassou_protocol::program::{self, Prepared};
 use cabassou_sandbox::Policy;
 use std::{io, path::PathBuf, sync::Arc};
@@ -55,11 +58,9 @@ fn main() -> io::Result<()> {
                 if !files.is_empty() {
                     return Err(io::ErrorKind::InvalidInput.into());
                 }
-                let backend = cabassou_net::UserNetBackend::prepare(
-                    forwards,
-                    Arc::new(cabassou_net::HostNetwork),
-                )?
-                .start()?;
+                let backend =
+                    cabassou_net::UserNetBackend::prepare(forwards, Arc::new(host::HostNetwork))?
+                        .start()?;
                 Ok(cabassou_net::VirtioNet::new(mac, Arc::new(backend)))
             },
         )

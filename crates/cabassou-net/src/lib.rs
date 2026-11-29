@@ -47,7 +47,7 @@ use cabassou_virtio::shared::Interrupt;
 use cabassou_virtio::{ActivateError, Kick, VirtioMemory, VirtioRunToken};
 
 pub use backend::{MAX_FRAME_LEN, NetBackend, NullBackend, RECV_POLL};
-pub use user::{Forward, HostNetwork, NetworkResources, Proto, UserNetBackend};
+pub use user::{Forward, NetworkResources, Proto, UserNetBackend};
 #[doc(hidden)]
 pub use user::{
     fuzz_inspect_frame, fuzz_parse_dhcp, fuzz_parse_dns_query, fuzz_parse_router_solicit,

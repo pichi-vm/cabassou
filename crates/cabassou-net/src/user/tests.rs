@@ -104,7 +104,9 @@ struct Harness {
 
 impl Harness {
     fn new(forwards: Vec<Forward>) -> Self {
-        let backend = Arc::new(UserNetBackend::new(forwards).unwrap());
+        let backend = Arc::new(
+            UserNetBackend::with_resources(forwards, Arc::new(super::HostNetwork)).unwrap(),
+        );
 
         let mut config = Config::new(EthernetAddress(GUEST_MAC).into());
         config.random_seed = 0x1234_5678;

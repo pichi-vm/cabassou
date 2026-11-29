@@ -64,7 +64,9 @@ pub use dns::fuzz_parse_dns_query;
 pub use forward::{Forward, Proto};
 #[doc(hidden)]
 pub use ndp::fuzz_parse_router_solicit;
-pub use resources::{HostNetwork, NetworkResources};
+#[cfg(test)]
+use resources::HostNetwork;
+pub use resources::NetworkResources;
 #[doc(hidden)]
 pub use stack::fuzz_inspect_frame;
 
@@ -162,13 +164,6 @@ impl std::fmt::Debug for UserNetBackend {
 }
 
 impl UserNetBackend {
-    /// Build a user-mode backend with the given inbound port-`forwards` and
-    /// start its stack thread. Fails only if a forward's host bind fails (e.g.
-    /// the port is already taken) or a mio/poll resource can't be created.
-    pub fn new(forwards: Vec<Forward>) -> io::Result<Self> {
-        Self::with_resources(forwards, Arc::new(HostNetwork))
-    }
-
     /// Run the stack over an explicit host-resource provider. Device workers
     /// use grants here while retaining packet parsing, NAT and I/O locally.
     pub fn with_resources(
