@@ -212,13 +212,13 @@ fn queue_worker(
 ) {
     let queue = Arc::new(Mutex::new(queue));
     loop {
-        token.checkpoint();
-        if let Err(e) = kick.read() {
-            log::error!("virtio-fs: kick read error: {e}");
-            return;
-        }
-        if token.is_shutdown_requested() {
-            return;
+        match token.wait_for_kick(&kick) {
+            Ok(Some(_)) => {}
+            Ok(None) => return,
+            Err(e) => {
+                log::error!("virtio-fs: kick read error: {e}");
+                return;
+            }
         }
         drain_requests(
             &queue_memory,

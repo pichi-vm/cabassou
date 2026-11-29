@@ -285,13 +285,13 @@ fn tx_worker(
     let queue = Mutex::new(queue);
     let mut scratch = Vec::new();
     loop {
-        token.checkpoint();
-        if let Err(e) = kick.read() {
-            log::error!("virtio-net TX: kick read error: {e}");
-            return;
-        }
-        if token.is_shutdown_requested() {
-            return;
+        match token.wait_for_kick(kick) {
+            Ok(Some(_)) => {}
+            Ok(None) => return,
+            Err(e) => {
+                log::error!("virtio-net TX: kick read error: {e}");
+                return;
+            }
         }
         drain_tx(
             backend,

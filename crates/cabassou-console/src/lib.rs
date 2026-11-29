@@ -932,13 +932,13 @@ fn tx_worker(
 ) {
     let queue = Arc::new(Mutex::new(queue));
     loop {
-        token.checkpoint();
-        if let Err(e) = kick.read() {
-            log::error!("virtio-console TX: kick read error: {e}");
-            return;
-        }
-        if token.is_shutdown_requested() {
-            return;
+        match token.wait_for_kick(&kick) {
+            Ok(Some(_)) => {}
+            Ok(None) => return,
+            Err(e) => {
+                log::error!("virtio-console TX: kick read error: {e}");
+                return;
+            }
         }
         drain_tx(
             &io,
@@ -994,9 +994,13 @@ fn rx_worker(
             ) {
                 continue;
             }
-            if let Err(e) = kick.read() {
-                log::error!("virtio-console RX: kick read error: {e}");
-                return;
+            match token.wait_for_kick(&kick) {
+                Ok(Some(_)) => {}
+                Ok(None) => return,
+                Err(e) => {
+                    log::error!("virtio-console RX: kick read error: {e}");
+                    return;
+                }
             }
         }
     }

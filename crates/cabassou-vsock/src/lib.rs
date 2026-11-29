@@ -238,13 +238,13 @@ fn tx_worker(
 ) {
     let queue = Mutex::new(queue);
     loop {
-        token.checkpoint();
-        if let Err(e) = kick.read() {
-            log::error!("virtio-vsock TX: kick read error: {e}");
-            return;
-        }
-        if token.is_shutdown_requested() {
-            return;
+        match token.wait_for_kick(kick) {
+            Ok(Some(_)) => {}
+            Ok(None) => return,
+            Err(e) => {
+                log::error!("virtio-vsock TX: kick read error: {e}");
+                return;
+            }
         }
         let mut q = queue.lock().expect("virtio-vsock TX queue mutex");
         let mut signaled = false;
