@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Vhost-user device servers. Unix and ALPC are explicit transport choices;
-//! both carry the same vhost-user messages and ordered native resources.
+#![doc = include_str!("../README.md")]
 
 use std::io;
 
