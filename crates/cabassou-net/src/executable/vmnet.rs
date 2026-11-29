@@ -15,9 +15,8 @@
 //! Needs root or the `com.apple.vm.networking` entitlement. **All** unsafe FFI
 //! is isolated in this module; the rest of the crate stays unsafe-free.
 //!
-//! The opt-in worker workflow exercises privileged interface startup, frame
-//! transmission and reset under Seatbelt. External-peer receive and real-guest
-//! bridge delivery require separate qualification (see the crate README).
+//! This executable acquires the interface before applying Seatbelt. The reusable
+//! device library receives only this owned implementation of `NetBackend`.
 #![allow(unsafe_code)]
 
 use std::collections::VecDeque;
@@ -29,7 +28,7 @@ use std::time::Duration;
 
 use block2::RcBlock;
 
-use crate::backend::{MAX_FRAME_LEN, NetBackend, RECV_POLL};
+use cabassou_net::{MAX_FRAME_LEN, NetBackend, RECV_POLL};
 
 // --- vmnet / xpc / dispatch FFI -------------------------------------------
 
@@ -167,7 +166,7 @@ impl VmnetBackend {
             return Err(io::Error::other("xpc_dictionary_create returned null"));
         }
 
-        let label = CString::new("dillo-vmnet").expect("static label");
+        let label = CString::new("cabassou-vmnet").expect("static label");
         // SAFETY: a serial dispatch queue with a valid label and null attr.
         let queue = unsafe { dispatch_queue_create(label.as_ptr(), std::ptr::null_mut()) };
         if queue.is_null() {
@@ -189,13 +188,21 @@ impl VmnetBackend {
             return Err(io::Error::other("vmnet_start_interface returned null"));
         }
 
+        // Own the accepted interface before waiting or registering callbacks, so
+        // every subsequent error follows the same native retirement path.
+        let backend = Self {
+            iface: SendPtr(iface),
+            queue: SendPtr(queue),
+            inbound: Arc::new((Mutex::new(VecDeque::new()), Condvar::new())),
+            physical: physical.to_owned(),
+        };
+
         let status = rx
             .recv_timeout(Duration::from_secs(5))
             .map_err(|_| io::Error::other("vmnet start timed out"))?;
         // Keep the completion block alive across the wait.
         drop(completion);
         if status != VMNET_SUCCESS {
-            unsafe { dispatch_release(queue) };
             return Err(io::Error::other(format!(
                 "vmnet_start_interface failed (status {status}); needs root or the \
                  com.apple.vm.networking entitlement"
@@ -203,14 +210,12 @@ impl VmnetBackend {
         }
 
         // Packet-available callback drains inbound frames into our queue.
-        let inbound: Inbound = Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
         let cb_iface = SendPtr(iface);
-        let cb_inbound = Arc::clone(&inbound);
+        let cb_inbound = Arc::clone(&backend.inbound);
         let event_block = RcBlock::new(move |_event: u32, _params: xpc_object_t| {
             drain_available(cb_iface.0, &cb_inbound);
         });
-        // SAFETY: valid interface/queue; vmnet retains the block, and we also
-        // keep our `RcBlock` alive in the returned struct.
+        // SAFETY: the owner retains interface/queue; vmnet copies the block.
         let rc = unsafe {
             vmnet_interface_set_event_callback(
                 iface,
@@ -220,7 +225,6 @@ impl VmnetBackend {
             )
         };
         if rc != VMNET_SUCCESS {
-            unsafe { dispatch_release(queue) };
             return Err(io::Error::other(format!(
                 "vmnet_interface_set_event_callback failed (status {rc})"
             )));
@@ -229,17 +233,7 @@ impl VmnetBackend {
         drop(event_block);
 
         log::info!("virtio-net: vmnet bridged mode on {physical:?}");
-        Ok(Self {
-            iface: SendPtr(iface),
-            queue: SendPtr(queue),
-            inbound,
-            physical: physical.to_owned(),
-        })
-    }
-
-    /// The physical interface this endpoint bridges onto.
-    pub fn physical(&self) -> &str {
-        &self.physical
+        Ok(backend)
     }
 }
 

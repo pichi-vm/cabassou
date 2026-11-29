@@ -31,6 +31,9 @@ pub struct Prepared<R> {
 /// inherited handles. The launcher must control the environment and resource
 /// handle list. The frontend must satisfy [`crate::Server::serve`]'s shared
 /// memory contract.
+/// On Linux, `prepare` must remain single-threaded through restriction. On
+/// macOS it may start trusted native resource callbacks; Seatbelt subsequently
+/// restricts the entire process before `construct` starts device workers.
 #[cfg(unix)]
 #[allow(unsafe_code)]
 pub unsafe fn run<R, B>(

@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 default = []
-binary = ["dep:argh", "dep:env_logger", "dep:cabassou-protocol", "dep:cabassou-sandbox", "dep:serde_json", "dep:windows-sys"]
+binary = ["dep:argh", "dep:env_logger", "dep:cabassou-protocol", "dep:cabassou-sandbox", "dep:serde_json", "dep:windows-sys", "dep:block2"]
 
 [[bin]]
 name = "cabassou-net"
@@ -49,9 +49,9 @@ nix = { workspace = true }
 # macOS bridge mode uses Apple's vmnet framework, whose APIs take Objective-C
 # blocks (a completion handler + a packet-available event callback). `block2`
 # creates those blocks from safe Rust closures; all of the unsafe FFI is
-# isolated in `src/bridge/macos.rs`.
+# isolated in the executable's `src/executable/vmnet.rs`.
 [target.'cfg(target_os = "macos")'.dependencies]
-block2 = "0.6"
+block2 = { version = "0.6", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, optional = true, features = ["Win32_Networking_WinSock"] }

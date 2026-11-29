@@ -29,8 +29,6 @@
 mod backend;
 mod user;
 
-#[cfg(target_os = "macos")]
-mod bridge;
 #[cfg(target_os = "linux")]
 mod linux_fd;
 
@@ -48,8 +46,6 @@ pub use user::{
     fuzz_inspect_frame, fuzz_parse_dhcp, fuzz_parse_dns_query, fuzz_parse_router_solicit,
 };
 
-#[cfg(target_os = "macos")]
-pub use bridge::VmnetBackend;
 #[cfg(target_os = "linux")]
 pub use linux_fd::FrameFd;
 

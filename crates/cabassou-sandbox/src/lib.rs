@@ -70,8 +70,10 @@ impl Policy {
     /// Install the selected restrictions before starting device threads.
     ///
     /// # Safety
-    /// Call from a dedicated, single-threaded process. Existing threads can
-    /// otherwise retain authority outside a thread-inherited native policy.
+    /// Call from a dedicated process before starting untrusted work. On Linux
+    /// the process must be single-threaded: existing threads can retain
+    /// authority outside the thread-inherited Landlock policy. On macOS,
+    /// Seatbelt applies to the process, including native callback threads.
     #[allow(unsafe_code)]
     pub unsafe fn restrict(self) -> io::Result<Restricted> {
         #[cfg(target_os = "linux")]

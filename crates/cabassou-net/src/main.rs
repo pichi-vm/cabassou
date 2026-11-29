@@ -39,11 +39,16 @@ mod macvtap;
 #[cfg(windows)]
 #[path = "executable/sockets.rs"]
 mod sockets;
+#[cfg(target_os = "macos")]
+#[path = "executable/vmnet.rs"]
+mod vmnet;
 
 enum Resources {
     User(Config, forwards::Acquired),
     #[cfg(target_os = "linux")]
     Frame([u8; 6], cabassou_net::FrameFd),
+    #[cfg(target_os = "macos")]
+    Vmnet([u8; 6], vmnet::VmnetBackend),
 }
 
 impl Args {
@@ -63,6 +68,16 @@ impl Args {
                     io::ErrorKind::InvalidInput,
                     "forwards require the user backend",
                 ));
+            }
+            #[cfg(target_os = "macos")]
+            if self.backend == "bridge" {
+                let name = self.iface.ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "backend requires --iface")
+                })?;
+                return Ok(Prepared {
+                    resources: Resources::Vmnet(mac, vmnet::VmnetBackend::open(&name)?),
+                    policy: Policy::new(),
+                });
             }
             #[cfg(target_os = "linux")]
             if matches!(self.backend.as_str(), "bridge" | "macvtap") {
@@ -114,6 +129,8 @@ fn construct(resources: Resources) -> io::Result<cabassou_net::VirtioNet> {
         }
         #[cfg(target_os = "linux")]
         Resources::Frame(mac, frame) => Ok(cabassou_net::VirtioNet::new(mac, Arc::new(frame))),
+        #[cfg(target_os = "macos")]
+        Resources::Vmnet(mac, backend) => Ok(cabassou_net::VirtioNet::new(mac, Arc::new(backend))),
     }
 }
 
