@@ -98,3 +98,44 @@ fn console_drains_resumes_and_retires_before_reset() {
         assert_eq!(host.workers.load(Ordering::Acquire), 0);
     }
 }
+
+#[test]
+fn a_drain_from_another_device_cannot_stop_a_ring() {
+    use cabassou_virtio::{queue::QueueConfig, ring::Ring};
+
+    let host = Arc::new(Host::default());
+    let (ring, worker) = Ring::new(64);
+    let ring = ring
+        .configure(QueueConfig {
+            size: 64,
+            ..QueueConfig::default()
+        })
+        .unwrap()
+        .start();
+    let make = || {
+        Device::new(crate::VirtioConsole::with_ports(
+            crate::ConsoleIo::closed(),
+            vec![],
+        ))
+    };
+    let owner = make()
+        .configure(0)
+        .unwrap()
+        .start(VirtioActivate::with_host(
+            vec![worker, Ring::new(64).1],
+            (0..2)
+                .map(|_| cabassou_virtio::Kick::new().unwrap())
+                .collect(),
+            host,
+        ))
+        .unwrap();
+    let mut unrelated = make();
+    let (ring, _) = ring.stop(&unrelated.drained()).unwrap_err();
+    let mut owner = owner
+        .request_quiesce()
+        .finish(Duration::from_secs(2))
+        .unwrap();
+    let stopped = ring.stop(&owner.drained()).unwrap();
+    assert_eq!(stopped.base(), 0);
+    owner.request_stop().join().unwrap();
+}
