@@ -292,20 +292,65 @@ fn update_acl(
 
 /// One contained process. Dropping the owner kills and waits for its child.
 #[derive(Debug)]
-pub struct Child {
+pub struct Child<S = Running> {
+    owner: ChildOwner,
+    state: S,
+}
+
+#[derive(Debug)]
+pub struct Running;
+
+/// The initial thread has not executed user code.
+#[derive(Debug)]
+pub struct Suspended {
+    thread: OwnedHandle,
+}
+
+#[derive(Debug)]
+struct ChildOwner {
     process: OwnedHandle,
     _job: OwnedHandle,
     _container: AppContainer,
 }
+
+impl Child<Suspended> {
+    /// Identify the retained target for native resource transfer.
+    pub fn id(&self) -> io::Result<u32> {
+        // SAFETY: this owner retains the newly created process.
+        let id = unsafe { GetProcessId(self.owner.process.as_raw_handle()) };
+        if id == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(id)
+        }
+    }
+
+    /// Publish prepared resources before allowing the initial thread to run.
+    pub fn resume(self) -> io::Result<Child> {
+        // SAFETY: the thread belongs to this suspended child. Failure retains
+        // the owner until normal unwinding terminates and reaps the process.
+        if unsafe { ResumeThread(self.state.thread.as_raw_handle()) } == u32::MAX {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Child {
+            owner: self.owner,
+            state: Running,
+        })
+    }
+}
+
 impl Child {
     pub fn wait(&self, timeout: std::time::Duration) -> io::Result<ExitStatus> {
         let timeout = u32::try_from(timeout.as_millis()).unwrap_or(INFINITE - 1);
         // SAFETY: this owner retains the process throughout the wait and query.
         unsafe {
-            match WaitForSingleObject(self.process.as_raw_handle(), timeout) {
+            match WaitForSingleObject(self.owner.process.as_raw_handle(), timeout) {
                 WAIT_OBJECT_0 => {
                     let mut code = 0;
-                    check(GetExitCodeProcess(self.process.as_raw_handle(), &mut code))?;
+                    check(GetExitCodeProcess(
+                        self.owner.process.as_raw_handle(),
+                        &mut code,
+                    ))?;
                     Ok(ExitStatus::from_raw(code))
                 }
                 WAIT_TIMEOUT => Err(io::ErrorKind::TimedOut.into()),
@@ -314,7 +359,7 @@ impl Child {
         }
     }
 }
-impl Drop for Child {
+impl Drop for ChildOwner {
     fn drop(&mut self) {
         // SAFETY: the handles name this owned child, not a reusable PID.
         unsafe {
@@ -421,6 +466,19 @@ impl AppContainer {
         resources: &[BorrowedHandle<'_>],
         network: super::Network,
     ) -> io::Result<Child> {
+        self.spawn_suspended(arguments, stdio, resources, network)?
+            .resume()
+    }
+
+    /// Create a confined child whose initial thread cannot run until
+    /// [`Child::resume`]. Its owner also retires a failed startup.
+    pub fn spawn_suspended(
+        self,
+        arguments: &[OsString],
+        stdio: [BorrowedHandle<'_>; 3],
+        resources: &[BorrowedHandle<'_>],
+        network: super::Network,
+    ) -> io::Result<Child<Suspended>> {
         let inherited = stdio
             .into_iter()
             .chain(resources.iter().copied())
@@ -534,7 +592,7 @@ impl AppContainer {
         environment.push(0);
         // SAFETY: all native structures, strings, handles, and attribute values
         // remain owned throughout CreateProcess. Successful outputs are adopted.
-        let process = unsafe {
+        let (process, thread) = unsafe {
             let mut startup = STARTUPINFOEXW::default();
             startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
             startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -549,19 +607,27 @@ impl AppContainer {
                 std::ptr::null(),
                 std::ptr::null(),
                 1,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS,
+                EXTENDED_STARTUPINFO_PRESENT
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | DETACHED_PROCESS
+                    | CREATE_SUSPENDED,
                 environment.as_ptr().cast(),
                 directory.as_ptr(),
                 &startup.StartupInfo,
                 &mut information,
             ))?;
-            drop(OwnedHandle::from_raw_handle(information.hThread));
-            OwnedHandle::from_raw_handle(information.hProcess)
+            (
+                OwnedHandle::from_raw_handle(information.hProcess),
+                OwnedHandle::from_raw_handle(information.hThread),
+            )
         };
         Ok(Child {
-            process,
-            _job: job,
-            _container: self,
+            owner: ChildOwner {
+                process,
+                _job: job,
+                _container: self,
+            },
+            state: Suspended { thread },
         })
     }
 }
@@ -637,6 +703,30 @@ mod tests {
     use super::*;
     use std::{fs::File, io::Read, os::windows::io::AsHandle, time::Duration};
     use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
+
+    #[test]
+    fn abandoned_startup_reaps_suspended_child() {
+        let container = AppContainer::new(&std::env::current_exe().unwrap()).unwrap();
+        let stderr = std::io::stderr();
+        let child = container
+            .spawn_suspended(
+                &["--list".into()],
+                [stderr.as_handle(); 3],
+                &[],
+                super::super::Network::None,
+            )
+            .unwrap();
+        let process = child.owner.process.try_clone().unwrap();
+        assert_eq!(
+            unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
+            WAIT_TIMEOUT
+        );
+        drop(child);
+        assert_eq!(
+            unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
+            WAIT_OBJECT_0
+        );
+    }
 
     #[test]
     fn directory_child() {
