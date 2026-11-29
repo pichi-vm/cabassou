@@ -262,9 +262,11 @@ dependencies = [
 name = "cabassou-sandbox"
 version = "0.1.0"
 dependencies = [
+ "cabassou-protocol",
  "cap-std",
  "landlock",
  "libc",
+ "log",
  "seccompiler",
  "serde_json",
  "tempfile",

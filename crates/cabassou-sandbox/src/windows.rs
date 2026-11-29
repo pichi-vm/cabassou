@@ -3,8 +3,8 @@
 
 //! AppContainer creation and owned child-process retirement.
 //!
-//! A private executable copy receives the container ACL. Exported filesystem
-//! permissions are not changed by this launcher.
+//! A private executable copy receives the container ACL. Binaries can also
+//! grant access to exports explicitly; the child owner retains those grants.
 #![allow(unsafe_code)]
 
 use std::os::windows::{
@@ -61,6 +61,7 @@ pub struct AppContainer {
     name: Vec<u16>,
     sid: Box<[u32]>,
     executable: tempfile::TempDir,
+    grants: Vec<std::fs::File>,
 }
 
 impl AppContainer {
@@ -92,93 +93,142 @@ impl AppContainer {
         // Copy the SID into an aligned, owning Rust buffer. SID data is immutable
         // and has no thread affinity; the process owner remains naturally Send.
         #[allow(unsafe_code)]
-        let owner = unsafe {
+        let mut owner = unsafe {
             let len = GetLengthSid(sid);
             let mut owner = Self {
                 name,
                 sid: vec![0u32; (len as usize).div_ceil(size_of::<u32>())].into_boxed_slice(),
                 executable: directory,
+                grants: Vec::new(),
             };
             let copied = check(CopySid(len, owner.sid.as_mut_ptr().cast(), sid));
             FreeSid(sid);
             copied?;
             owner
         };
-        owner.grant(
-            owner.executable.path(),
-            FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
-        )?;
+        let private_directory = owner.executable.path().to_owned();
+        owner.grant(&private_directory, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)?;
         let worker_exe = owner.executable.path().join("device.exe");
         std::fs::copy(executable, &worker_exe)?;
         owner.grant(&worker_exe, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)?;
         Ok(owner)
     }
 
-    fn grant(&self, target: &Path, permissions: u32) -> io::Result<()> {
-        // Give this container only read/execute on its private copy. Do not
-        // change ACLs on the user's installed executable or project checkout.
-        let mut path = wide(target.as_os_str());
-        #[allow(unsafe_code)]
-        unsafe {
-            let mut descriptor = std::ptr::null_mut();
-            let mut old_acl = std::ptr::null_mut();
-            let status = GetNamedSecurityInfoW(
-                path.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut old_acl,
-                std::ptr::null_mut(),
-                &mut descriptor,
-            );
-            if status != ERROR_SUCCESS {
-                return Err(io::Error::from_raw_os_error(status as i32));
-            }
-            let access = EXPLICIT_ACCESS_W {
-                grfAccessPermissions: permissions,
-                grfAccessMode: GRANT_ACCESS,
-                grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-                Trustee: TRUSTEE_W {
-                    pMultipleTrustee: std::ptr::null_mut(),
-                    MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
-                    TrusteeForm: TRUSTEE_IS_SID,
-                    TrusteeType: TRUSTEE_IS_UNKNOWN,
-                    ptstrName: self.sid.as_ptr().cast_mut().cast(),
-                },
+    /// Grant this container access to an export with ordinary inheritable ACLs.
+    /// The grant follows Windows inheritance rules; protected descendants retain
+    /// their own permissions. The caller must serialize concurrent ACL edits.
+    /// Only this unique SID is removed when the child owner is dropped.
+    /// Forced termination of the launcher can leave an orphaned ACL entry.
+    pub fn allow_directory(&mut self, target: &Path, writable: bool) -> io::Result<()> {
+        let permissions = FILE_GENERIC_READ
+            | FILE_GENERIC_EXECUTE
+            | if writable {
+                FILE_GENERIC_WRITE | DELETE
+            } else {
+                0
             };
-            let mut acl = std::ptr::null_mut();
-            let mut status = SetEntriesInAclW(1, &access, old_acl, &mut acl);
-            if status == ERROR_SUCCESS {
-                status = SetNamedSecurityInfoW(
-                    path.as_mut_ptr(),
-                    SE_FILE_OBJECT,
-                    DACL_SECURITY_INFORMATION,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    acl,
-                    std::ptr::null(),
-                );
-            }
-            if !acl.is_null() {
-                LocalFree(acl.cast());
-            }
-            LocalFree(descriptor.cast());
-            if status != ERROR_SUCCESS {
-                return Err(io::Error::from_raw_os_error(status as i32));
-            }
-        }
-        Ok(())
+        self.grant(target, permissions)
+    }
+
+    fn grant(&mut self, target: &Path, permissions: u32) -> io::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Retain the object, so cleanup cannot target a replacement at this path.
+        // Explicit access (not MAXIMUM_ALLOWED) preserves child propagation.
+        let file = std::fs::OpenOptions::new()
+            .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(target)?;
+        self.grants.push(file);
+        update_acl(
+            self.grants.last().unwrap(),
+            &self.sid,
+            GRANT_ACCESS,
+            permissions,
+        )
     }
 }
 
 impl Drop for AppContainer {
     fn drop(&mut self) {
+        for file in self.grants.drain(..).rev() {
+            if let Err(error) = update_acl(&file, &self.sid, REVOKE_ACCESS, 0) {
+                log::error!("remove AppContainer export grant: {error}");
+            }
+        }
         #[allow(unsafe_code)]
         unsafe {
             DeleteAppContainerProfile(self.name.as_ptr());
         }
     }
+}
+
+fn update_acl(
+    file: &std::fs::File,
+    sid: &[u32],
+    mode: ACCESS_MODE,
+    permissions: u32,
+) -> io::Result<()> {
+    // SAFETY: the handle and aligned SID are retained throughout the call. Both
+    // buffers allocated by Windows are freed with its matching function.
+    unsafe {
+        let mut descriptor = std::ptr::null_mut();
+        let mut old_acl = std::ptr::null_mut();
+        let status = GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut old_acl,
+            std::ptr::null_mut(),
+            &mut descriptor,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        // Turning a null (unrestricted) ACL into a grant-only ACL would change
+        // unrelated access, and revoking it would then leave an empty ACL.
+        if old_acl.is_null() {
+            LocalFree(descriptor.cast());
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "export has no discretionary ACL",
+            ));
+        }
+        let entry = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: permissions,
+            grfAccessMode: mode,
+            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: std::ptr::null_mut(),
+                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_UNKNOWN,
+                ptstrName: sid.as_ptr().cast_mut().cast(),
+            },
+        };
+        let mut acl = std::ptr::null_mut();
+        let mut status = SetEntriesInAclW(1, &entry, old_acl, &mut acl);
+        if status == ERROR_SUCCESS {
+            status = SetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                acl,
+                std::ptr::null(),
+            );
+        }
+        if !acl.is_null() {
+            LocalFree(acl.cast());
+        }
+        LocalFree(descriptor.cast());
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+    }
+    Ok(())
 }
 
 /// One contained process. Dropping the owner kills and waits for its child.
@@ -514,6 +564,7 @@ pub unsafe fn inherited_resources() -> io::Result<Option<Vec<OwnedHandle>>> {
 mod tests {
     use super::*;
     use std::{fs::File, io::Read, os::windows::io::AsHandle, time::Duration};
+    use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 
     #[test]
     fn directory_child() {
@@ -561,14 +612,9 @@ mod tests {
         let outside = temp.path().join("outside");
         std::fs::write(&outside, b"outside").unwrap();
         for granted in [false, true] {
-            let container = AppContainer::new(&std::env::current_exe().unwrap()).unwrap();
+            let mut container = AppContainer::new(&std::env::current_exe().unwrap()).unwrap();
             if granted {
-                container
-                    .grant(
-                        &root_path,
-                        FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE,
-                    )
-                    .unwrap();
+                container.allow_directory(&root_path, true).unwrap();
             }
             let root = cap_std::fs::Dir::open_ambient_dir(&root_path, cap_std::ambient_authority())
                 .unwrap();
@@ -598,5 +644,141 @@ mod tests {
                 "grant={granted}"
             );
         }
+    }
+    fn has_sid(file: &File, sid: &[u32]) -> bool {
+        // SAFETY: Windows owns the returned descriptor; ACEs are borrowed only
+        // while that allocation is live, and the comparison SID is aligned.
+        unsafe {
+            let mut descriptor = std::ptr::null_mut();
+            let mut acl = std::ptr::null_mut();
+            assert_eq!(
+                GetSecurityInfo(
+                    file.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut acl,
+                    std::ptr::null_mut(),
+                    &mut descriptor
+                ),
+                ERROR_SUCCESS
+            );
+            let found = !acl.is_null()
+                && (0..(*acl).AceCount).any(|index| {
+                    let mut ace = std::ptr::null_mut();
+                    assert_ne!(GetAce(acl, index as u32, &mut ace), 0);
+                    let header = &*ace.cast::<ACE_HEADER>();
+                    header.AceType == ACCESS_ALLOWED_ACE_TYPE as u8
+                        && EqualSid(
+                            std::ptr::addr_of!((*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart)
+                                .cast_mut()
+                                .cast(),
+                            sid.as_ptr().cast_mut().cast(),
+                        ) != 0
+                });
+            LocalFree(descriptor.cast());
+            found
+        }
+    }
+
+    #[test]
+    fn grant_cleanup_follows_open_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = temp.path().join("export");
+        let moved = temp.path().join("moved");
+        std::fs::create_dir(&original).unwrap();
+        std::fs::write(original.join("payload"), b"data").unwrap();
+        let root = cap_std::fs::Dir::open_ambient_dir(&original, cap_std::ambient_authority())
+            .unwrap()
+            .into_std_file();
+        let payload = File::open(original.join("payload")).unwrap();
+        let mut container = AppContainer::new(&std::env::current_exe().unwrap()).unwrap();
+        let sid = container.sid.clone();
+        container.allow_directory(&original, true).unwrap();
+        assert!(has_sid(&root, &sid));
+        assert!(has_sid(&payload, &sid));
+        std::fs::rename(&original, &moved).unwrap();
+        std::fs::create_dir(&original).unwrap();
+        drop(container);
+        assert!(!has_sid(&root, &sid));
+        assert!(!has_sid(&payload, &sid));
+        assert_eq!(std::fs::read(moved.join("payload")).unwrap(), b"data");
+    }
+
+    #[test]
+    fn alpc_child() {
+        use std::io::Write;
+        // SAFETY: this exact test is the dedicated contained child entry.
+        let Some(mut resources) = (unsafe { inherited_resources() }).unwrap() else {
+            return;
+        };
+        let user: Vec<u8> = serde_json::from_reader(std::io::stdin()).unwrap();
+        let listener = cabassou_protocol::alpc::Listener::bind(user).unwrap();
+        let mut ready = File::from(resources.pop().unwrap());
+        writeln!(ready, "{}", listener.address().endpoint).unwrap();
+        drop(ready);
+        let channel = listener.accept_timeout(Duration::from_secs(10)).unwrap();
+        let mut message = channel.receive().unwrap();
+        let mut payload = String::new();
+        File::from(message.resources.pop().unwrap())
+            .read_to_string(&mut payload)
+            .unwrap();
+        assert_eq!(payload, "transferred file");
+        channel.send(b"contained", &[]).unwrap();
+    }
+
+    #[test]
+    fn contained_alpc_listener_accepts_frontend() {
+        use std::io::BufRead;
+        // SAFETY: borrow the current-process pseudo handle only for token query.
+        let user = unsafe {
+            cabassou_protocol::alpc::identity(BorrowedHandle::borrow_raw(GetCurrentProcess()))
+        }
+        .unwrap();
+        let mut config = tempfile::tempfile().unwrap();
+        serde_json::to_writer(&mut config, &user).unwrap();
+        std::io::Seek::rewind(&mut config).unwrap();
+        let (read, write) = std::io::pipe().unwrap();
+        let container = AppContainer::new(&std::env::current_exe().unwrap()).unwrap();
+        let stderr = std::io::stderr();
+        let child = container
+            .spawn(
+                &[
+                    "windows::tests::alpc_child".into(),
+                    "--exact".into(),
+                    "--nocapture".into(),
+                ],
+                [config.as_handle(), stderr.as_handle(), stderr.as_handle()],
+                &[write.as_handle()],
+                super::super::Network::None,
+            )
+            .unwrap();
+        drop(write);
+        std::thread::scope(|scope| {
+            // Retire the child even if endpoint publication or ALPC stalls.
+            let reaper = scope.spawn(move || {
+                let result = child.wait(Duration::from_secs(15));
+                drop(child);
+                result
+            });
+            let mut endpoint = String::new();
+            std::io::BufReader::new(read)
+                .read_line(&mut endpoint)
+                .unwrap();
+            assert!(!endpoint.is_empty(), "contained listener did not start");
+            let channel = cabassou_protocol::alpc::Connection::connect_at(
+                &cabassou_protocol::alpc::Address {
+                    endpoint: endpoint.trim().into(),
+                },
+            )
+            .unwrap();
+            let mut payload = tempfile::tempfile().unwrap();
+            std::io::Write::write_all(&mut payload, b"transferred file").unwrap();
+            std::io::Seek::rewind(&mut payload).unwrap();
+            channel.send(b"file", &[payload.as_handle()]).unwrap();
+            assert_eq!(channel.receive().unwrap().bytes, b"contained");
+            assert!(reaper.join().unwrap().unwrap().success());
+        });
     }
 }
