@@ -190,6 +190,11 @@ def session(binary_dir, transport, kind, arguments, qemu_device):
         root = Path(directory)
         backend_path, qtest_path = root / "vhost.sock", root / "qtest.sock"
         with open(root / "backend.log", "w+") as backend_log, open(root / "qemu.log", "w+") as qemu_log:
+            def diagnostics():
+                for label, log in [("backend", backend_log), ("qemu", qemu_log)]:
+                    log.flush(); log.seek(0)
+                    print(f"{label}:\n{log.read()}", flush=True)
+
             backend = subprocess.Popen([str(binary_dir / f"cabassou-{kind}"), "--socket", str(backend_path), *arguments],
                                        stdout=backend_log, stderr=backend_log, env={**os.environ, "RUST_LOG": os.environ.get("RUST_LOG", "debug")})
             qemu = None
@@ -226,9 +231,7 @@ def session(binary_dir, transport, kind, arguments, qemu_device):
                 guest = Guest(qtest_path, transport)
                 yield guest
             except BaseException:
-                for label, log in [("backend", backend_log), ("qemu", qemu_log)]:
-                    log.flush(); log.seek(0)
-                    print(f"{label}:\n{log.read()}", flush=True)
+                diagnostics()
                 raise
             finally:
                 if guest:
@@ -243,10 +246,13 @@ def session(binary_dir, transport, kind, arguments, qemu_device):
                 try:
                     status = backend.wait(timeout=10)
                     if not failed:
+                        if status != 0:
+                            diagnostics()
                         assert status == 0, f"backend did not retire cleanly: {status}"
                 except subprocess.TimeoutExpired:
                     backend.kill(); backend.wait()
                     if not failed:
+                        diagnostics()
                         raise AssertionError("backend did not retire after QEMU disconnected")
 
 
