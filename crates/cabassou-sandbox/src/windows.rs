@@ -666,6 +666,15 @@ mod tests {
             granted,
             "relative file creation"
         );
+        if granted {
+            let entries = root.entries().expect("enumerate granted directory");
+            assert_eq!(entries.collect::<io::Result<Vec<_>>>().unwrap().len(), 2);
+            root.create_dir("child").expect("create granted directory");
+            root.rename("created", &root, "renamed")
+                .expect("rename within granted directory");
+            root.remove_file("renamed").expect("remove granted file");
+            root.remove_dir("child").expect("remove granted directory");
+        }
         assert_eq!(
             File::open(outside).unwrap_err().kind(),
             io::ErrorKind::PermissionDenied
