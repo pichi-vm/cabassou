@@ -726,6 +726,8 @@ mod tests {
             .unwrap();
         assert_eq!(payload, "transferred file");
         channel.send(b"contained", &[]).unwrap();
+        // Keep the session alive until the frontend has consumed the reply.
+        assert_eq!(channel.receive().unwrap().bytes, b"retire");
     }
 
     #[test]
@@ -778,6 +780,7 @@ mod tests {
             std::io::Seek::rewind(&mut payload).unwrap();
             channel.send(b"file", &[payload.as_handle()]).unwrap();
             assert_eq!(channel.receive().unwrap().bytes, b"contained");
+            channel.send(b"retire", &[]).unwrap();
             assert!(reaper.join().unwrap().unwrap().success());
         });
     }
