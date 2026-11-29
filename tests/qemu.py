@@ -179,6 +179,12 @@ class Guest:
         wait_for(lambda: self.load(used + 2, 2) == sequence, f"queue {index} did not publish")
         return self.load(used + 8 + 8 * ((sequence - 1) % 8), 4)
 
+    def reset(self):
+        address, size = ((self.device_config - 0x100 + 0x70, 4) if self.transport == "mmio"
+                         else (self.common + 20, 1))
+        self.store(address, 0, size)
+        assert self.load(address, size) == 0
+
     def close(self):
         self.stream.close()
         self.socket.close()
@@ -230,6 +236,10 @@ def session(binary_dir, transport, kind, arguments, qemu_device):
                 wait_for(qtest_path.exists, "QEMU did not start")
                 guest = Guest(qtest_path, transport)
                 yield guest
+                # Exercise orderly stop while QEMU still owns its notification
+                # endpoints. Killing an active frontend can close a Darwin
+                # kick pipe before the control socket and report lost I/O.
+                guest.reset()
             except BaseException:
                 diagnostics()
                 raise
