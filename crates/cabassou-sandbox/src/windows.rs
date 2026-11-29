@@ -907,6 +907,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unix_socket_child() {
+        // SAFETY: this exact test is the dedicated contained child entry.
+        let Some(resources) = (unsafe { inherited_resources() }).unwrap() else {
+            return;
+        };
+        assert!(resources.is_empty());
+        let (path, writable): (std::path::PathBuf, bool) =
+            serde_json::from_reader(std::io::stdin()).unwrap();
+        let socket =
+            socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
+        let result = socket.connect_timeout(
+            &socket2::SockAddr::unix(path).unwrap(),
+            Duration::from_secs(2),
+        );
+        if writable {
+            result.expect("connect to the granted socket");
+        } else {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[test]
+    fn unix_socket_connect_requires_write_grant() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("port.sock");
+        let listener =
+            socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
+        listener
+            .bind(&socket2::SockAddr::unix(&path).unwrap())
+            .unwrap();
+        listener.listen(1).unwrap();
+        for writable in [false, true] {
+            let mut config = tempfile::tempfile().unwrap();
+            serde_json::to_writer(&mut config, &(&path, writable)).unwrap();
+            std::io::Seek::rewind(&mut config).unwrap();
+            let mut container = AppContainer::new(&std::env::current_exe().unwrap()).unwrap();
+            container.allow_directory(root.path(), writable).unwrap();
+            let stderr = std::io::stderr();
+            let child = container
+                .spawn(
+                    &[
+                        "windows::tests::unix_socket_child".into(),
+                        "--exact".into(),
+                        "--nocapture".into(),
+                    ],
+                    [config.as_handle(), stderr.as_handle(), stderr.as_handle()],
+                    &[],
+                    super::super::Network::Unix,
+                )
+                .unwrap();
+            assert!(child.wait(Duration::from_secs(5)).unwrap().success());
+        }
+    }
+
     fn loopback_policy(network: super::super::Network) {
         let allowed = matches!(network, super::super::Network::Ip);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -22,6 +22,11 @@ policy; bridge backends retain only their acquired endpoint.
 session. Windows adapts terminal input to a pipe before starting the contained
 backend; the library only receives owned input/output streams.
 
+`cabassou-vsock --directory` selects the host port-socket namespace. On Windows,
+AF_UNIX connections require write permission on socket files, so the binary
+grants its AppContainer read/write access to that directory. Use a dedicated
+directory containing only the endpoints intended for the guest.
+
 `snuffler` is the Linux guest probe and shared report schema. Its device and
 benchmark probes are independent of the VMM. Existing `dillo.*` kernel command
 line options and report delimiters retain their spelling for existing consumers.

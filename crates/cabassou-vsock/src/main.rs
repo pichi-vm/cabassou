@@ -36,7 +36,9 @@ fn main() -> io::Result<()> {
                 }
                 let directory = args.directory.canonicalize()?;
                 let policy = Policy::new()
-                    .directory(&directory, false)?
+                    // Windows AF_UNIX connect requires write access to the
+                    // socket file. Keep this grant within the selected directory.
+                    .directory(&directory, cfg!(windows))?
                     .network(cabassou_sandbox::Network::Unix);
                 Ok(Prepared {
                     resources: ((args.cid, directory), Vec::<std::fs::File>::new()),
