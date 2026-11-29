@@ -69,13 +69,38 @@ where
     B: Backend,
 {
     // SAFETY: forwarded dedicated-entry and shared-memory contracts.
-    unsafe { windows::run(endpoint, prepare, construct) }
+    unsafe { run_with_transfer(endpoint, prepare, |config, _child| Ok(config), construct) }
+}
+
+/// Prepare target-specific native resources while the confined child is still
+/// suspended. Only the serialized configuration and inherited files are visible
+/// to `construct`; acquisition objects remain in the supervisor.
+///
+/// # Safety
+/// The dedicated-entry and shared-memory requirements of [`run`] apply.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub unsafe fn run_with_transfer<R, C, B>(
+    endpoint: &Path,
+    prepare: impl FnOnce() -> io::Result<Prepared<(R, Vec<File>)>>,
+    transfer: impl FnOnce(
+        R,
+        &cabassou_sandbox::windows::Child<cabassou_sandbox::windows::Suspended>,
+    ) -> io::Result<C>,
+    construct: impl FnOnce((C, Vec<File>)) -> io::Result<B>,
+) -> io::Result<()>
+where
+    C: Serialize + DeserializeOwned,
+    B: Backend,
+{
+    // SAFETY: forwarded dedicated-entry and shared-memory contracts.
+    unsafe { windows::run(endpoint, prepare, transfer, construct) }
 }
 
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use cabassou_sandbox::windows::{AppContainer, inherited_resources};
+    use cabassou_sandbox::windows::{AppContainer, Child, Suspended, inherited_resources};
     use std::{
         io::{Seek, Write},
         os::windows::io::{AsHandle, BorrowedHandle},
@@ -90,9 +115,10 @@ mod windows {
     }
 
     #[allow(unsafe_code)]
-    pub(super) unsafe fn run<C, B>(
+    pub(super) unsafe fn run<R, C, B>(
         endpoint: &Path,
-        prepare: impl FnOnce() -> io::Result<Prepared<(C, Vec<File>)>>,
+        prepare: impl FnOnce() -> io::Result<Prepared<(R, Vec<File>)>>,
+        transfer: impl FnOnce(R, &Child<Suspended>) -> io::Result<C>,
         construct: impl FnOnce((C, Vec<File>)) -> io::Result<B>,
     ) -> io::Result<()>
     where
@@ -124,8 +150,6 @@ mod windows {
         let frontend =
             unsafe { crate::alpc::identity(BorrowedHandle::borrow_raw(GetCurrentProcess()))? };
         let mut bootstrap = tempfile::tempfile()?;
-        serde_json::to_writer(&mut bootstrap, &Bootstrap { config, frontend })?;
-        bootstrap.rewind()?;
         let ready = File::create_new(endpoint)?;
         struct Rendezvous<'a>(&'a Path);
         impl Drop for Rendezvous<'_> {
@@ -137,7 +161,7 @@ mod windows {
         let handles = std::iter::once(ready.as_handle())
             .chain(files.iter().map(AsHandle::as_handle))
             .collect::<Vec<_>>();
-        let child = container.spawn(
+        let child = container.spawn_suspended(
             &std::env::args_os().skip(1).collect::<Vec<_>>(),
             [
                 bootstrap.as_handle(),
@@ -147,6 +171,10 @@ mod windows {
             &handles,
             network,
         )?;
+        let config = transfer(config, &child)?;
+        serde_json::to_writer(&mut bootstrap, &Bootstrap { config, frontend })?;
+        bootstrap.rewind()?;
+        let child = child.resume()?;
         drop((ready, files, bootstrap));
         loop {
             match child.wait(Duration::from_secs(60)) {
