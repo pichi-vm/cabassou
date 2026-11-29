@@ -204,10 +204,23 @@ pub(super) struct DnsResult {
 /// Off-thread DNS resolver: a worker pool that turns parsed queries into
 /// response datagrams, handing them back to the stack thread via the [`Waker`].
 pub(super) struct Resolver {
-    tx: Sender<Job>,
+    tx: Option<Sender<Job>>,
     results: Arc<Mutex<VecDeque<DnsResult>>>,
-    _workers: Vec<JoinHandle<()>>,
+    workers: Vec<JoinHandle<()>>,
     session: Arc<()>,
+}
+
+impl Drop for Resolver {
+    fn drop(&mut self) {
+        // Invalidate queued work before disconnecting and joining every worker.
+        self.session = Arc::new(());
+        drop(self.tx.take());
+        for worker in self.workers.drain(..) {
+            if worker.join().is_err() {
+                log::error!("DNS resolver worker panicked");
+            }
+        }
+    }
 }
 
 impl Resolver {
@@ -215,13 +228,18 @@ impl Resolver {
         let (tx, rx) = channel::<Job>();
         let rx = Arc::new(Mutex::new(rx));
         let results = Arc::new(Mutex::new(VecDeque::new()));
-        let mut workers = Vec::with_capacity(WORKERS);
+        let mut resolver = Self {
+            tx: Some(tx),
+            results: Arc::clone(&results),
+            workers: Vec::with_capacity(WORKERS),
+            session: Arc::new(()),
+        };
         for _ in 0..WORKERS {
             let rx = Arc::clone(&rx);
             let results = Arc::clone(&results);
             let waker = Arc::clone(&waker);
             let resources = Arc::clone(&resources);
-            workers.push(std::thread::spawn(move || {
+            resolver.workers.push(std::thread::spawn(move || {
                 loop {
                     // Lock only to dequeue; release before the blocking resolve.
                     let job = {
@@ -247,17 +265,12 @@ impl Resolver {
                 }
             }));
         }
-        Self {
-            tx,
-            results,
-            _workers: workers,
-            session: Arc::new(()),
-        }
+        resolver
     }
 
     /// Submit a parsed query for off-thread resolution.
     pub(super) fn submit(&self, query: DnsQuery, client: IpEndpoint) {
-        let _ = self.tx.send(Job {
+        let _ = self.tx.as_ref().unwrap().send(Job {
             query,
             client,
             session: Arc::downgrade(&self.session),
