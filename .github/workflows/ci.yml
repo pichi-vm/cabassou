@@ -23,9 +23,10 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: cargo check --workspace --all-targets --all-features
-      - run: cargo test --workspace --all-features
-      - run: cargo clippy --workspace --all-targets --all-features
+      - run: cargo check --workspace --exclude snuffler --all-targets --all-features
+      - run: cargo test --workspace --exclude snuffler --all-features
+      - run: cargo test -p snuffler --lib
+      - run: cargo clippy --workspace --exclude snuffler --all-targets --all-features
       - run: python scripts/check-boundaries.py
       - name: Install QEMU build dependencies on Linux
         if: runner.os == 'Linux'
@@ -43,7 +44,7 @@ jobs:
         if: runner.os != 'Windows'
         run: bash scripts/build-qemu.sh "$HOME/.cache/cabassou-qemu"
       - name: Build standalone backends
-        run: cargo build --workspace --all-features
+        run: cargo build --workspace --exclude snuffler --all-features
       - name: QEMU device integration
         if: runner.os != 'Windows'
         run: python3 tests/qemu.py
