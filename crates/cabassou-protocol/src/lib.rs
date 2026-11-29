@@ -7,6 +7,7 @@ use std::io;
 #[cfg(windows)]
 pub mod alpc;
 mod backend;
+mod descriptor;
 mod native;
 #[cfg(feature = "standalone")]
 pub mod program;
@@ -43,6 +44,7 @@ pub trait Channel: Send + std::fmt::Debug {
     fn shutdown(&self) -> io::Result<()>;
 }
 
+/// Immutable transport metadata supplied by a configured backend.
 #[derive(Debug, serde::Serialize)]
 pub struct DeviceDescriptor {
     device_id: u32,
@@ -78,6 +80,6 @@ impl<B: cabassou_virtio::lifecycle::Backend> Server<B> {
     /// Shared-ISR aliases must use aligned atomic u32 accesses exclusively.
     #[allow(unsafe_code)]
     pub unsafe fn serve(self, channel: impl Channel + 'static) -> io::Result<()> {
-        backend::serve(self.backend, Box::new(channel))
+        backend::serve(self, Box::new(channel))
     }
 }

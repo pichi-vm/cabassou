@@ -22,6 +22,8 @@ pub const GPA_ADDRESSES: u64 = 1 << 21;
 // Unassigned private values; see the crate documentation before negotiating.
 pub const EXPERIMENT_SHARED_ISR: u64 = 1 << 63;
 pub const EXPERIMENT_SET_ISR: u32 = 0xffff_0001;
+pub const EXPERIMENT_DEVICE_INFO: u64 = 1 << 62;
+pub const EXPERIMENT_GET_DEVICE_INFO: u32 = 0xffff_0002;
 
 pub mod request {
     pub const GET_FEATURES: u32 = 1;

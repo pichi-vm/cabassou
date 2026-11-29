@@ -39,17 +39,6 @@ impl<B: Backend> Slot<B> {
             Self::Vacant => unreachable!("device transition interrupted"),
         }
     }
-    pub(crate) fn queue_max_sizes(&self) -> &[u16] {
-        match self {
-            Self::Unconfigured(d) => d.queue_max_sizes(),
-            Self::Running(d) => d.queue_max_sizes(),
-            Self::Quiescing(d) => d.queue_max_sizes(),
-            Self::Quiesced(d) => d.queue_max_sizes(),
-            Self::Stopping(d) => d.queue_max_sizes(),
-            Self::Failed(d) => d.queue_max_sizes(),
-            Self::Vacant => unreachable!("device transition interrupted"),
-        }
-    }
     pub(crate) fn read_config(&self, o: u64, data: &mut [u8]) {
         match self {
             Self::Unconfigured(d) => d.read_config(o, data),

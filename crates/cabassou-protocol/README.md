@@ -73,6 +73,34 @@ each message at 60 KiB and each attachment list at 240 handles; these are local
 limits, not newly assigned vhost-user constants. Native tests exercise resource
 transfer, disconnect and rejected-message cleanup independently of a VMM.
 
+## Optional device discovery
+
+This separate, private extension lets a generic frontend discover the configured
+backend's virtio identity and transport geometry over its existing connection.
+It is independent of ALPC and shared ISR. Standard vhost-user still negotiates
+features and reads configuration contents; it does not supply these three facts.
+
+The experimental identifiers are protocol feature bit 62 and request
+`0xffff0002` (`EXPERIMENT_GET_DEVICE_INFO`). They are **unassigned private values**;
+peers must independently agree to this extension before negotiating the bit.
+An unmodified frontend such as QEMU does not select it and uses ordinary
+vhost-user without a discovery exchange.
+
+After negotiating the bit, the frontend sends an empty request with no resources.
+The reply has no resources and contains, in native byte order:
+
+- `u32` virtio device ID (nonzero).
+- `u32` configuration-space size in bytes (0–256).
+- One `u16` maximum queue size per queue, in queue-index order. Each is a nonzero
+  power of two; there are 1–256 queues. The payload length determines the count.
+
+These values are fixed for the connection, including across device resets.
+When `MQ` is negotiated, `GET_QUEUE_NUM` must agree with this queue count.
+The frontend discovers them before allocating its guest-facing transport, then
+uses ordinary vhost-user messages to configure memory and queues. A descriptor
+does not grant placement, memory or interrupt authority. No new launch or
+process-management messages are introduced.
+
 ## Optional shared interrupt status
 
 The shared-ISR mechanism is a separate, private protocol extension. ALPC does

@@ -20,7 +20,7 @@ use crate::wire::{
         SET_VRING_NUM,
     },
 };
-use crate::{Channel, MAX_RESOURCES, Resource};
+use crate::{Channel, DeviceDescriptor, MAX_RESOURCES, Resource};
 use cabassou_virtio::lifecycle::Backend as DeviceBackend;
 use cabassou_virtio::shared::WriteNotification;
 use cabassou_virtio::shared::{
@@ -39,6 +39,7 @@ const PROTOCOL: u64 = wire::MQ
     | wire::RESET_DEVICE
     | wire::CONFIGURE_MEM_SLOTS
     | wire::GPA_ADDRESSES
+    | wire::EXPERIMENT_DEVICE_INFO
     | if cfg!(any(target_os = "linux", windows)) {
         wire::EXPERIMENT_SHARED_ISR
     } else {
@@ -173,6 +174,7 @@ struct Backend<B: DeviceBackend> {
     failure: Arc<Failure>,
     notification_state: Option<Arc<crate::status::NotificationState>>,
     device: Slot<B>,
+    descriptor: DeviceDescriptor,
     rings: Vec<Ring>,
     memory: GuestMemoryMmap,
     shared: Arc<Memory>,
@@ -194,7 +196,7 @@ impl<B: DeviceBackend> Backend<B> {
         self.device.reset().map_err(io::Error::other)?;
         self.notification_state = None;
         self.rings = self
-            .device
+            .descriptor
             .queue_max_sizes()
             .iter()
             .copied()
@@ -292,6 +294,10 @@ impl<B: DeviceBackend> Backend<B> {
         );
         require(resource_request || resources.is_empty())?;
         match frame.request {
+            wire::EXPERIMENT_GET_DEVICE_INFO => {
+                require(self.protocol() & wire::EXPERIMENT_DEVICE_INFO != 0)?;
+                reply = Some(self.descriptor.encode()?);
+            }
             wire::EXPERIMENT_SET_ISR => {
                 require(
                     self.owner
@@ -633,8 +639,12 @@ fn require(valid: bool) -> io::Result<()> {
     }
 }
 
-pub(crate) fn serve<B: DeviceBackend>(device: B, mut channel: Box<dyn Channel>) -> io::Result<()> {
-    let rings = device
+pub(crate) fn serve<B: DeviceBackend>(
+    server: crate::Server<B>,
+    mut channel: Box<dyn Channel>,
+) -> io::Result<()> {
+    let descriptor = server.descriptor();
+    let rings = descriptor
         .queue_max_sizes()
         .iter()
         .copied()
@@ -647,7 +657,8 @@ pub(crate) fn serve<B: DeviceBackend>(device: B, mut channel: Box<dyn Channel>) 
     let mut backend = Backend {
         failure: Arc::clone(&failure),
         notification_state: None,
-        device: Slot::new(device),
+        device: Slot::new(server.backend),
+        descriptor,
         rings,
         memory: GuestMemoryMmap::new(),
         shared: Arc::default(),
@@ -712,3 +723,6 @@ impl Failure {
         let _ = self.channel.lock().unwrap().shutdown();
     }
 }
+
+#[cfg(test)]
+mod tests;
