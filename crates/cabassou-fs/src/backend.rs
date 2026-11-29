@@ -341,12 +341,18 @@ mod passthrough {
     }
 
     impl Passthrough {
-        /// Open the directory once. All later namespace operations are rooted
-        /// at this capability, including traversal through relative symlinks.
-        pub fn new(root: impl Into<PathBuf>) -> io::Result<Self> {
-            Ok(Self {
-                root: Dir::open_ambient_dir(root.into(), cap_std::ambient_authority())?,
-            })
+        /// Retain an already acquired root capability. Relative traversal stays
+        /// beneath this directory, including operations through symlinks.
+        pub fn new(root: Dir) -> Self {
+            Self { root }
+        }
+
+        #[cfg(test)]
+        pub(crate) fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
+            Ok(Self::new(Dir::open_ambient_dir(
+                root.into(),
+                cap_std::ambient_authority(),
+            )?))
         }
 
         fn resolve(rel: &Path) -> io::Result<PathBuf> {
@@ -1472,7 +1478,7 @@ mod passthrough {
             fs::write(share.join("file"), b"authorized").unwrap();
             fs::write(temp.path().join("outside"), b"private").unwrap();
             std::os::unix::fs::symlink("../outside", share.join("escape")).unwrap();
-            let backend = Passthrough::new(&share).unwrap();
+            let backend = Passthrough::open(&share).unwrap();
             assert!(backend.read(Path::new("escape"), 0, 20).is_err());
             assert!(backend.write(Path::new("escape"), 0, b"bad").is_err());
             let moved = temp.path().join("moved");
@@ -1502,7 +1508,7 @@ mod passthrough {
         #[test]
         fn disallowed_xattrs_are_rejected_before_host_access() {
             let dir = tempfile::tempdir().unwrap();
-            let backend = Passthrough::new(dir.path()).unwrap();
+            let backend = Passthrough::open(dir.path()).unwrap();
             let rel = Path::new("missing");
             for name in DISALLOWED_XATTR_NAMES {
                 for result in [
@@ -1535,7 +1541,7 @@ mod passthrough {
         #[test]
         fn user_xattr_roundtrip() {
             let dir = tempfile::tempdir().unwrap();
-            let backend = Passthrough::new(dir.path()).unwrap();
+            let backend = Passthrough::open(dir.path()).unwrap();
             let rel = Path::new("file");
             let path = dir.path().join(rel);
             fs::write(&path, b"data").unwrap();
@@ -1556,7 +1562,7 @@ mod passthrough {
         #[test]
         fn host_acl_is_hidden_and_cannot_be_read_changed_or_removed() {
             let dir = tempfile::tempdir().unwrap();
-            let backend = Passthrough::new(dir.path()).unwrap();
+            let backend = Passthrough::open(dir.path()).unwrap();
             let rel = Path::new("file");
             let path = dir.path().join(rel);
             fs::write(&path, b"data").unwrap();
@@ -1825,7 +1831,7 @@ mod tests {
         std::fs::write(dir.path().join("f.txt"), b"hello").unwrap();
         std::fs::create_dir(dir.path().join("sub")).unwrap();
 
-        let pt = Passthrough::new(dir.path()).unwrap();
+        let pt = Passthrough::open(dir.path()).unwrap();
 
         let root = pt.stat(Path::new("")).unwrap();
         assert!(root.is_dir());
@@ -1858,7 +1864,7 @@ mod tests {
     #[test]
     fn passthrough_write_path_cross_platform() {
         let dir = tempfile::tempdir().unwrap();
-        let pt = Passthrough::new(dir.path()).unwrap();
+        let pt = Passthrough::open(dir.path()).unwrap();
 
         // create + write
         let attr = pt.create(Path::new("new.txt"), 0o644).unwrap();
@@ -1924,7 +1930,7 @@ mod tests {
     #[test]
     fn passthrough_setattr_mode_and_symlink_unix() {
         let dir = tempfile::tempdir().unwrap();
-        let pt = Passthrough::new(dir.path()).unwrap();
+        let pt = Passthrough::open(dir.path()).unwrap();
         pt.create(Path::new("f"), 0o644).unwrap();
         let a = pt
             .setattr(
@@ -1967,7 +1973,7 @@ mod tests {
         #[test]
         fn device_nodes_are_rejected_for_every_device_number() {
             let dir = tempfile::tempdir().unwrap();
-            let backend = Passthrough::new(dir.path()).unwrap();
+            let backend = Passthrough::open(dir.path()).unwrap();
             for kind in [S_IFCHR, S_IFBLK] {
                 for rdev in [0, 1, 0x103, 0xdead_beef, u32::MAX] {
                     let rel = PathBuf::from(format!("node-{kind}-{rdev}"));
@@ -1996,7 +2002,7 @@ mod tests {
             use crate::backend::{S_IFIFO, S_IFMT};
             use std::os::unix::fs::FileTypeExt;
             let dir = tempfile::tempdir().unwrap();
-            let backend = Passthrough::new(dir.path()).unwrap();
+            let backend = Passthrough::open(dir.path()).unwrap();
             let attr = backend
                 .mknod(Path::new("fifo"), S_IFIFO | 0o600, 0)
                 .unwrap();
@@ -2015,7 +2021,7 @@ mod tests {
             use crate::backend::{S_IFMT, S_IFSOCK};
             use std::os::unix::fs::FileTypeExt;
             let dir = tempfile::tempdir().unwrap();
-            let backend = Passthrough::new(dir.path()).unwrap();
+            let backend = Passthrough::open(dir.path()).unwrap();
             let attr = backend
                 .mknod(Path::new("socket"), S_IFSOCK | 0o600, 0)
                 .unwrap();

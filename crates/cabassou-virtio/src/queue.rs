@@ -225,41 +225,78 @@ impl QueueControl {
     }
 }
 
-/// Split virtqueue state.
-///
-/// Tracks guest-provided ring GPAs, queue size, and read/write cursors for
-/// the available and used rings.
-#[derive(Clone, Debug)]
-pub struct Queue {
-    /// Maximum queue size supported by the device.
-    pub max_size: u16,
-    /// Negotiated queue size (must be <= max_size, power of 2).
+/// Geometry and cursors supplied before a queue becomes a worker endpoint.
+/// This value carries no live queue or lifecycle authority.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct QueueConfig {
     pub size: u16,
-    /// Whether the guest has enabled this queue.
-    pub ready: bool,
-
-    /// GPA of the descriptor table (16-byte aligned).
     pub desc_table: GuestAddress,
-    /// GPA of the available ring (2-byte aligned).
     pub avail_ring: GuestAddress,
-    /// GPA of the used ring (4-byte aligned).
     pub used_ring: GuestAddress,
+    pub next_avail: u16,
+    pub next_used: u16,
+}
 
-    /// Next available ring index to consume.
-    pub next_avail: Wrapping<u16>,
+/// Unique worker endpoint.
+///
+/// ```compile_fail
+/// fn duplicate(queue: cabassou_virtio::Queue) { let _ = queue.clone(); }
+/// ```
+/// ```compile_fail
+/// fn edit(queue: &mut cabassou_virtio::Queue) { queue.size = 16; }
+/// ```
+///
+/// Geometry cannot be edited and cursors cannot be
+/// cloned while a worker owns the queue. A stopped `Ring` installs changes.
+#[derive(Debug)]
+pub struct Queue {
+    pub(crate) max_size: u16,
+    pub(crate) size: u16,
+    pub(crate) desc_table: GuestAddress,
+    pub(crate) avail_ring: GuestAddress,
+    pub(crate) used_ring: GuestAddress,
+    pub(crate) next_avail: Wrapping<u16>,
+    pub(crate) next_used: Wrapping<u16>,
     control: Option<Arc<QueueControl>>,
-    pause: Option<Arc<std::sync::atomic::AtomicBool>>,
-    /// Next used ring index to produce.
-    pub next_used: Wrapping<u16>,
-
-    /// Whether event index suppression is enabled.
-    pub uses_notif_suppression: bool,
-
-    /// MSI-X vector assigned to this queue by the guest (0xFFFF = no vector).
-    pub msix_vector: u16,
+    pause: Option<Arc<AtomicBool>>,
 }
 
 impl Queue {
+    /// Construct an independent endpoint with validated split-ring geometry.
+    /// Memory admission remains the caller's responsibility; accesses use the
+    /// supplied `QueueMemory` capability and can fail when backing is absent.
+    pub fn from_config(max: u16, config: QueueConfig) -> Result<Self, crate::ActivateError> {
+        let queue = Self {
+            max_size: max,
+            size: config.size,
+            desc_table: config.desc_table,
+            avail_ring: config.avail_ring,
+            used_ring: config.used_ring,
+            next_avail: Wrapping(config.next_avail),
+            next_used: Wrapping(config.next_used),
+            control: None,
+            pause: None,
+        };
+        if !queue.is_valid(u64::MAX) {
+            return Err(crate::ActivateError::InvalidConfig(
+                "invalid queue geometry".into(),
+            ));
+        }
+        Ok(queue)
+    }
+    pub fn size(&self) -> u16 {
+        self.size
+    }
+    pub fn desc_table(&self) -> GuestAddress {
+        self.desc_table
+    }
+    pub fn avail_ring(&self) -> GuestAddress {
+        self.avail_ring
+    }
+    pub fn used_ring(&self) -> GuestAddress {
+        self.used_ring
+    }
+
     /// Stop new admissions while the host drains already consumed requests.
     pub(crate) fn pause_with(
         &mut self,
@@ -293,11 +330,10 @@ impl Queue {
     }
 
     /// Create a new queue with the given maximum size.
-    pub fn new(max_size: u16) -> Self {
+    pub(crate) fn new(max_size: u16) -> Self {
         Self {
             max_size,
             size: max_size,
-            ready: false,
             desc_table: GuestAddress(0),
             avail_ring: GuestAddress(0),
             used_ring: GuestAddress(0),
@@ -305,8 +341,6 @@ impl Queue {
             control: None,
             pause: None,
             next_used: Wrapping(0),
-            uses_notif_suppression: false,
-            msix_vector: 0xFFFF,
         }
     }
 
@@ -333,13 +367,13 @@ impl Queue {
 
         // Ring regions must fit within guest memory.
         // Descriptor table: 16 bytes per entry.
-        let desc_end = desc.saturating_add(size * 16);
-        // Available ring: flags(2) + idx(2) + ring[size](2*size) + used_event(2).
-        let avail_end = avail.saturating_add(6 + 2 * size);
-        // Used ring: flags(2) + idx(2) + ring[size](8*size) + avail_event(2).
-        let used_end = used.saturating_add(6 + 8 * size);
-
-        desc_end <= mem_size && avail_end <= mem_size && used_end <= mem_size
+        [
+            (desc, size * 16),
+            (avail, 6 + 2 * size),
+            (used, 6 + 8 * size),
+        ]
+        .into_iter()
+        .all(|(base, len)| base.checked_add(len).is_some_and(|end| end <= mem_size))
     }
 
     /// Pop the next available descriptor chain, if any.
@@ -460,7 +494,7 @@ mod tests {
     fn make_valid_queue(queue_size: u16) -> Queue {
         let mut q = Queue::new(queue_size);
         q.size = queue_size;
-        q.ready = true;
+
         // Non-zero, properly aligned GPAs that fit within 0x10000
         q.desc_table = GuestAddress(0x100); // 16-byte aligned
         q.avail_ring = GuestAddress(0x1000); // 2-byte aligned
@@ -485,7 +519,7 @@ mod tests {
         let q = Queue::new(256);
         assert_eq!(q.max_size, 256);
         assert_eq!(q.size, 256);
-        assert!(!q.ready);
+
         assert_eq!(q.desc_table, GuestAddress(0));
         assert_eq!(q.avail_ring, GuestAddress(0));
         assert_eq!(q.used_ring, GuestAddress(0));
@@ -731,13 +765,5 @@ mod tests {
         assert_eq!(TYPE_NET, 1);
         assert_eq!(TYPE_BLOCK, 2);
         assert_eq!(TYPE_CONSOLE, 3);
-    }
-
-    // --- VirtioDevice trait tests ---
-
-    #[test]
-    fn test_virtio_device_trait_is_object_safe() {
-        // Verify VirtioDevice can be used as trait object
-        fn _assert_object_safe(_: &dyn crate::lifecycle::Backend) {}
     }
 }

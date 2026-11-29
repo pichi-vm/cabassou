@@ -94,30 +94,12 @@ impl VirtioFs {
             state: Arc::new(Mutex::new(FsState::new(readonly))),
         })
     }
-
-    /// Convenience: build a passthrough of a host directory under `tag`. When
-    /// `readonly` is true the guest may read but not modify the share.
-    /// Cross-platform; the Linux guest's FUSE attributes are read from Unix
-    /// metadata on Unix hosts and synthesized elsewhere.
-    pub fn passthrough(
-        tag: &str,
-        source: impl Into<std::path::PathBuf>,
-        readonly: bool,
-    ) -> std::io::Result<Self> {
-        let backing = Passthrough::new(source)?;
-        Self::new(tag, Arc::new(backing), readonly)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
-    }
 }
 
 impl Backend for VirtioFs {
-    fn config_len(&self) -> usize {
-        40
-    }
+    const CONFIG_SIZE: usize = 40;
 
-    fn device_type(&self) -> u32 {
-        VIRTIO_ID_FS
-    }
+    const DEVICE_ID: u32 = VIRTIO_ID_FS;
 
     fn num_queues(&self) -> usize {
         NUM_QUEUES
@@ -444,8 +426,21 @@ mod tests {
             spawned: AtomicUsize::new(0),
             joined: Arc::clone(&joined),
         });
+        let ready_queue = || {
+            Queue::from_config(
+                16,
+                cabassou_virtio::queue::QueueConfig {
+                    size: 16,
+                    desc_table: GuestAddress(0),
+                    avail_ring: GuestAddress(0x1000),
+                    used_ring: GuestAddress(0x2000),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
         let activation = VirtioActivate::with_host(
-            vec![Queue::new(16), Queue::new(16)],
+            vec![ready_queue(), ready_queue()],
             vec![kick, Kick::new().unwrap()],
             host.clone(),
         );
@@ -570,12 +565,17 @@ mod tests {
             Arc::new(SharedQueueMemory::new(vec![shared.clone()]));
         let buffer_memory: Arc<dyn VirtioMemory> = Arc::new(SharedVirtioMemory::new(vec![shared]));
 
-        let mut q = Queue::new(16);
-        q.size = 16;
-        q.ready = true;
-        q.desc_table = desc;
-        q.avail_ring = avail;
-        q.used_ring = used;
+        let q = Queue::from_config(
+            16,
+            cabassou_virtio::queue::QueueConfig {
+                size: 16,
+                desc_table: desc,
+                avail_ring: avail,
+                used_ring: used,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let q = Arc::new(Mutex::new(q));
         let state = Arc::new(Mutex::new(FsState::new(false)));
         let backend: Arc<dyn FsBackend> = Arc::new(MapFs::new());

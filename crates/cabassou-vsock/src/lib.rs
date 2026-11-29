@@ -97,9 +97,7 @@ impl VirtioVsock {
 }
 
 impl Backend for VirtioVsock {
-    fn config_len(&self) -> usize {
-        8
-    }
+    const CONFIG_SIZE: usize = 8;
 
     fn reset(&mut self) -> Result<(), ActivateError> {
         self.conn_mgr
@@ -109,9 +107,7 @@ impl Backend for VirtioVsock {
         Ok(())
     }
 
-    fn device_type(&self) -> u32 {
-        VIRTIO_ID_VSOCK
-    }
+    const DEVICE_ID: u32 = VIRTIO_ID_VSOCK;
 
     fn num_queues(&self) -> usize {
         3
@@ -466,7 +462,7 @@ mod tests {
                 buffers: std::collections::HashMap::new(),
             }),
         );
-        assert_eq!(dev.device_type(), VIRTIO_ID_VSOCK);
+        assert_eq!(VirtioVsock::DEVICE_ID, VIRTIO_ID_VSOCK);
         assert_eq!(dev.num_queues(), 3);
         let mut cfg = [0u8; 8];
         dev.read_config(0, &mut cfg);

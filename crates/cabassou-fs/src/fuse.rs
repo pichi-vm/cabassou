@@ -1718,7 +1718,7 @@ mod tests {
 
     fn writable() -> (FsState, Passthrough, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        let pt = Passthrough::new(dir.path()).unwrap();
+        let pt = Passthrough::open(dir.path()).unwrap();
         (FsState::new(false), pt, dir)
     }
 
@@ -2097,7 +2097,7 @@ mod tests {
     fn readonly_share_rejects_special_files() {
         use crate::backend::{S_IFBLK, S_IFCHR, S_IFIFO, S_IFSOCK};
         let dir = tempfile::tempdir().unwrap();
-        let fs = Passthrough::new(dir.path()).unwrap();
+        let fs = Passthrough::open(dir.path()).unwrap();
         let mut state = FsState::new(true);
         for kind in [S_IFCHR, S_IFBLK, S_IFIFO, S_IFSOCK] {
             let mut args = (kind | 0o600).to_le_bytes().to_vec();
@@ -2118,7 +2118,7 @@ mod tests {
     fn readonly_share_rejects_create_and_open_write() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("f"), b"x").unwrap();
-        let fs = Passthrough::new(dir.path()).unwrap();
+        let fs = Passthrough::open(dir.path()).unwrap();
         let mut state = FsState::new(true); // read-only
 
         // CREATE -> EROFS, and nothing created on the host.
@@ -2151,7 +2151,7 @@ mod tests {
     #[test]
     fn readonly_share_rejects_xattr_changes() {
         let dir = tempfile::tempdir().unwrap();
-        let fs = Passthrough::new(dir.path()).unwrap();
+        let fs = Passthrough::open(dir.path()).unwrap();
         let mut state = FsState::new(true);
         std::fs::write(dir.path().join("file"), b"data").unwrap();
         let node = lookup_node(&mut state, &fs, FUSE_ROOT_ID, "file");
@@ -2218,7 +2218,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("tree")).unwrap();
         std::fs::write(tmp.path().join("tree/file"), b"data").unwrap();
-        let fs = PathInodes(Passthrough::new(tmp.path()).unwrap());
+        let fs = PathInodes(Passthrough::open(tmp.path()).unwrap());
         let mut state = FsState::new(false);
         let parent = lookup_node(&mut state, &fs, FUSE_ROOT_ID, "tree");
         let child = lookup_node(&mut state, &fs, parent, "file");

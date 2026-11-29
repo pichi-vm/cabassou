@@ -59,7 +59,7 @@ impl PipeEnd {
     }
 
     /// Adopt a transferred, already nonblocking pipe endpoint.
-    pub fn from_file(port: &str, direction: Direction, file: std::fs::File) -> Self {
+    fn from_file(port: &str, direction: Direction, file: std::fs::File) -> Self {
         Self {
             port: port.into(),
             direction,

@@ -24,7 +24,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
     let args: Args = argh::from_env();
     let policy = Policy::new().directory(&args.root, !args.read_only)?;
-    let backend = cabassou_fs::Passthrough::new(args.root)?;
+    let root = cap_std::fs::Dir::open_ambient_dir(&args.root, cap_std::ambient_authority())?;
+    let backend = cabassou_fs::Passthrough::new(root);
     let device = cabassou_fs::VirtioFs::new(&args.tag, Arc::new(backend), args.read_only)?;
     #[cfg(unix)]
     let channel = cabassou_protocol::unix::listen_once(&args.socket)?;

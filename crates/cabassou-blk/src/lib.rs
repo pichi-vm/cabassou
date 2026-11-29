@@ -15,7 +15,6 @@
 pub mod backing;
 
 use std::fs::File;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use cabassou_virtio::lifecycle::{Activation, Backend};
@@ -229,18 +228,6 @@ impl VirtioBlk {
         }
     }
 
-    /// Open a raw-image file and build a `VirtioBlk` over it. When `read_only`
-    /// is false the disk is opened read-write.
-    pub fn open_raw(path: &Path, read_only: bool) -> std::io::Result<Self> {
-        let file = if read_only {
-            File::open(path)?
-        } else {
-            File::options().read(true).write(true).open(path)?
-        };
-        let backing: Arc<dyn BlockBacking> = Arc::new(RawImageBacking::new(file, read_only)?);
-        Ok(Self::new(backing, read_only))
-    }
-
     fn discard_enabled(&self) -> bool {
         !self.read_only
             && self
@@ -291,13 +278,9 @@ impl VirtioBlk {
 }
 
 impl Backend for VirtioBlk {
-    fn config_len(&self) -> usize {
-        48
-    }
+    const CONFIG_SIZE: usize = 48;
 
-    fn device_type(&self) -> u32 {
-        VIRTIO_ID_BLOCK
-    }
+    const DEVICE_ID: u32 = VIRTIO_ID_BLOCK;
 
     fn num_queues(&self) -> usize {
         1
@@ -482,7 +465,7 @@ fn drain_requests(
         let mut malformed = false;
         while let Some(desc) = current {
             count += 1;
-            if count > q.size as usize {
+            if count > q.size() as usize {
                 malformed = true;
                 break;
             }
@@ -906,12 +889,17 @@ mod tests {
             Arc::new(SharedQueueMemory::new(vec![shared.clone()]));
         let buffer_memory: Arc<dyn VirtioMemory> = Arc::new(SharedVirtioMemory::new(vec![shared]));
 
-        let mut q = Queue::new(16);
-        q.size = 16;
-        q.ready = true;
-        q.desc_table = desc;
-        q.avail_ring = avail;
-        q.used_ring = used;
+        let q = Queue::from_config(
+            16,
+            cabassou_virtio::queue::QueueConfig {
+                size: 16,
+                desc_table: desc,
+                avail_ring: avail,
+                used_ring: used,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let q = Arc::new(Mutex::new(q));
 
         // Backing: sector 1 (offset 512) holds 0xAB repeated.

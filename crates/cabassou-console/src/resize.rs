@@ -6,13 +6,9 @@
 #![forbid(unsafe_code)]
 
 use crate::ConsoleSize;
-use interprocess::local_socket::{
-    GenericFilePath, Listener, ListenerNonblockingMode, ListenerOptions, Stream, prelude::*,
-};
+use interprocess::local_socket::{Listener, Stream, prelude::*};
 use std::{
-    fs::File,
     io::{self, Read},
-    path::Path,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
@@ -20,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::pipe::{Direction, PipeEnd, Transfer};
+use crate::pipe::{PipeEnd, Transfer};
 
 /// A granted pipe carries the same four-byte sizes as the public endpoint.
 #[derive(Debug)]
@@ -35,9 +31,9 @@ pub(crate) enum Input {
 }
 
 impl Input {
-    pub(crate) fn pipe(file: File, current: Arc<AtomicU32>) -> Self {
+    pub(crate) fn pipe(pipe: PipeEnd, current: Arc<AtomicU32>) -> Self {
         Self::Pipe {
-            pipe: PipeEnd::from_file("resize", Direction::Rx, file),
+            pipe,
             bytes: [0; 4],
             read: 0,
             current,
@@ -71,54 +67,6 @@ impl Input {
     }
 }
 
-/// Forward the caller's local endpoint into an explicitly granted worker pipe.
-/// Both sides are nonblocking; backpressure retains at most one complete size.
-#[derive(Debug)]
-pub struct Forwarder {
-    receiver: Receiver,
-    pipe: PipeEnd,
-    bytes: [u8; 4],
-    written: usize,
-}
-
-impl Forwarder {
-    pub fn bind(path: &Path) -> io::Result<(Self, File)> {
-        #[cfg(unix)]
-        use std::os::fd::OwnedFd as Resource;
-        #[cfg(windows)]
-        use std::os::windows::io::OwnedHandle as Resource;
-        let (rx, tx) = io::pipe()?;
-        let rx = PipeEnd::nonblocking("resize", Direction::Rx, Resource::from(rx).into())?;
-        let pipe = PipeEnd::nonblocking("resize", Direction::Tx, Resource::from(tx).into())?;
-        Ok((
-            Self {
-                receiver: Receiver::bind(path, Arc::new(AtomicU32::new(0)))?,
-                pipe,
-                bytes: [0; 4],
-                written: 4,
-            },
-            rx.into_file(),
-        ))
-    }
-
-    pub fn poll(&mut self) -> io::Result<()> {
-        if self.written == self.bytes.len() {
-            let Some(size) = self.receiver.poll()? else {
-                return Ok(());
-            };
-            self.bytes[..2].copy_from_slice(&size.cols.get().to_le_bytes());
-            self.bytes[2..].copy_from_slice(&size.rows.get().to_le_bytes());
-            self.written = 0;
-        }
-        match self.pipe.write(&self.bytes[self.written..])? {
-            Transfer::Moved(count) => self.written += count,
-            Transfer::WouldBlock => {}
-            Transfer::Closed => return Err(io::ErrorKind::BrokenPipe.into()),
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug)]
 pub struct Receiver {
     listener: Listener,
@@ -135,27 +83,17 @@ struct Pending {
 }
 
 impl Receiver {
-    pub fn bind(path: &Path, current: Arc<AtomicU32>) -> io::Result<Self> {
-        let options = ListenerOptions::new()
-            .name(path.to_fs_name::<GenericFilePath>()?)
-            .nonblocking(ListenerNonblockingMode::Both);
-        // Unix authorization uses kernel peer credentials below. Socket-file
-        // permissions are not a portable authentication mechanism on macOS.
-        #[cfg(windows)]
-        let options = {
-            use interprocess::os::windows::{
-                local_socket::ListenerOptionsExt, security_descriptor::SecurityDescriptor,
-            };
-            let sid = win_custody::current_user_sid_string()?;
-            let sddl = widestring::U16CString::from_str(format!("D:P(A;;GA;;;{sid})"))
-                .map_err(io::Error::other)?;
-            options.security_descriptor(SecurityDescriptor::deserialize(&sddl)?)
-        };
-        Ok(Self {
-            listener: options.create_sync()?,
+    /// Use an endpoint acquired by the executable, before confinement.
+    pub fn new(listener: Listener) -> Self {
+        Self {
+            listener,
             pending: None,
-            current,
-        })
+            current: Arc::new(AtomicU32::new(0)),
+        }
+    }
+
+    pub(crate) fn current(&self) -> Arc<AtomicU32> {
+        Arc::clone(&self.current)
     }
 
     /// At most one accept and one nonblocking read per control-worker turn.
@@ -217,29 +155,30 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use interprocess::local_socket::{GenericFilePath, ListenerNonblockingMode, ListenerOptions};
     use std::io::Write;
 
     #[test]
-    fn forwarded_updates_and_stalled_clients_remain_bounded() -> io::Result<()> {
+    fn fragmented_updates_and_stalled_clients_remain_bounded() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         #[cfg(unix)]
         let endpoint = root.path().join("resize.sock");
         #[cfg(windows)]
         let endpoint = std::path::PathBuf::from(format!(
-            r"\\.\pipe\dillo-resize-{}-{}",
+            r"\\.\pipe\cabassou-resize-{}-{}",
             std::process::id(),
             root.path()
                 .file_name()
                 .ok_or_else(|| io::Error::other("temporary name"))?
                 .to_string_lossy()
         ));
-        let current = Arc::new(AtomicU32::new(0));
-        let (mut forwarder, pipe) = Forwarder::bind(&endpoint)?;
-        let mut input = Input::pipe(pipe, Arc::clone(&current));
-        let mut receive = move || {
-            forwarder.poll()?;
-            input.poll()
-        };
+        let listener = ListenerOptions::new()
+            .name(endpoint.as_path().to_fs_name::<GenericFilePath>()?)
+            .nonblocking(ListenerNonblockingMode::Both)
+            .create_sync()?;
+        let mut receiver = Receiver::new(listener);
+        let current = receiver.current();
+        let mut receive = move || receiver.poll();
         let mut first = Stream::connect(endpoint.as_path().to_fs_name::<GenericFilePath>()?)?;
         first.write_all(&[44, 1])?; // 300 columns; rows have not arrived yet.
         assert_eq!(receive()?, None);

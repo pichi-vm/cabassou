@@ -5,6 +5,7 @@
 use cabassou_virtio::{
     Queue,
     lifecycle::Drained,
+    queue::QueueConfig,
     ring::{Disabled, Enabled, Ring, Started, Stopped, Unconfigured},
 };
 use std::io;
@@ -32,30 +33,18 @@ macro_rules! transition {
         }
     };
 }
-impl Default for State {
-    fn default() -> Self {
-        Self::NewDisabled(Ring::new())
-    }
-}
 impl State {
+    pub(crate) fn new(max: u16) -> (Self, Queue) {
+        let (ring, queue) = Ring::new(max);
+        (Self::NewDisabled(ring), queue)
+    }
     fn take(&mut self) -> Self {
         std::mem::replace(self, Self::Vacant)
     }
     pub(crate) fn started(&self) -> bool {
         matches!(self, Self::StartedDisabled(_) | Self::StartedEnabled(_))
     }
-    pub(crate) fn worker_queue(&self, max: u16) -> Queue {
-        match self {
-            Self::NewDisabled(r) => r.worker_queue(max),
-            Self::NewEnabled(r) => r.worker_queue(max),
-            Self::StoppedDisabled(r) => r.worker_queue(max),
-            Self::StoppedEnabled(r) => r.worker_queue(max),
-            Self::StartedDisabled(r) => r.worker_queue(max),
-            Self::StartedEnabled(r) => r.worker_queue(max),
-            Self::Vacant => unreachable!("ring transition interrupted"),
-        }
-    }
-    pub(crate) fn configure(&mut self, queue: Queue) -> io::Result<()> {
+    pub(crate) fn configure(&mut self, queue: QueueConfig) -> io::Result<()> {
         match self.take() {
             Self::NewDisabled(r) => {
                 transition!(self, r.configure(queue), StoppedDisabled, NewDisabled)

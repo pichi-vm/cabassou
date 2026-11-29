@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use cabassou_virtio::queue::Queue;
+use cabassou_virtio::queue::{Queue, QueueConfig};
 use vm_memory::{GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 
 #[derive(Clone, Debug, Default)]
@@ -16,14 +16,15 @@ pub(crate) fn admit(
     geometry: Geometry,
     max: u16,
     memory: &GuestMemoryMmap,
-) -> std::io::Result<Queue> {
-    let mut queue = Queue::new(max);
-    queue.size = geometry.size;
-    queue.ready = true;
-    queue.desc_table = GuestAddress(geometry.desc);
-    queue.avail_ring = GuestAddress(geometry.avail);
-    queue.used_ring = GuestAddress(geometry.used);
-    if !queue.is_valid(u64::MAX)
+) -> std::io::Result<QueueConfig> {
+    let config = QueueConfig {
+        size: geometry.size,
+        desc_table: GuestAddress(geometry.desc),
+        avail_ring: GuestAddress(geometry.avail),
+        used_ring: GuestAddress(geometry.used),
+        ..Default::default()
+    };
+    if Queue::from_config(max, config).is_err()
         || ![
             (geometry.desc, 16 * usize::from(geometry.size)),
             (geometry.avail, 6 + 2 * usize::from(geometry.size)),
@@ -37,5 +38,5 @@ pub(crate) fn admit(
             "queue lies outside exported RAM",
         ));
     }
-    Ok(queue)
+    Ok(config)
 }

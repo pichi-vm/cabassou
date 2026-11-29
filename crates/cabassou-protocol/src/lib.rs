@@ -11,6 +11,7 @@ mod backend;
 mod native;
 mod queue;
 mod ring;
+mod slot;
 pub mod status;
 #[cfg(unix)]
 pub mod unix;
@@ -59,9 +60,9 @@ impl<B: cabassou_virtio::lifecycle::Backend> Server<B> {
 
     pub fn descriptor(&self) -> DeviceDescriptor {
         DeviceDescriptor {
-            device_id: self.backend.device_type(),
+            device_id: B::DEVICE_ID,
             queue_max_sizes: self.backend.queue_max_sizes().to_vec(),
-            config_len: self.backend.config_len(),
+            config_len: B::CONFIG_SIZE,
         }
     }
 

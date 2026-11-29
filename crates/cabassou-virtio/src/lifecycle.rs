@@ -39,9 +39,9 @@ use std::{
 /// Workers must checkpoint between admitted requests, after publication and
 /// releasing locks. `Activation` retains each spawned worker even on failure.
 pub trait Backend: Send + 'static {
-    fn device_type(&self) -> u32;
+    const DEVICE_ID: u32;
     /// Size of the guest-visible device configuration in bytes.
-    fn config_len(&self) -> usize;
+    const CONFIG_SIZE: usize;
     fn queue_max_sizes(&self) -> &[u16];
     fn num_queues(&self) -> usize {
         self.queue_max_sizes().len()
@@ -99,33 +99,6 @@ impl Activation<'_> {
     }
 }
 
-impl Backend for Box<dyn Backend> {
-    fn device_type(&self) -> u32 {
-        (**self).device_type()
-    }
-    fn config_len(&self) -> usize {
-        (**self).config_len()
-    }
-    fn queue_max_sizes(&self) -> &[u16] {
-        (**self).queue_max_sizes()
-    }
-    fn features(&self) -> u64 {
-        (**self).features()
-    }
-    fn activate(&mut self, activation: Activation<'_>) -> Result<(), ActivateError> {
-        (**self).activate(activation)
-    }
-    fn read_config(&self, o: u64, d: &mut [u8]) {
-        (**self).read_config(o, d);
-    }
-    fn write_config(&mut self, o: u64, d: &[u8]) {
-        (**self).write_config(o, d);
-    }
-    fn reset(&mut self) -> Result<(), ActivateError> {
-        (**self).reset()
-    }
-}
-
 mod private {
     pub trait Sealed {}
 }
@@ -175,6 +148,12 @@ impl<B: Backend, S: State> Device<B, S> {
             state,
         }
     }
+    pub fn features(&self) -> u64 {
+        self.backend.features()
+    }
+    pub fn queue_max_sizes(&self) -> &[u16] {
+        self.backend.queue_max_sizes()
+    }
     pub fn read_config(&self, offset: u64, data: &mut [u8]) {
         self.backend.read_config(offset, data);
     }
@@ -189,6 +168,15 @@ impl<B: Backend> Device<B, Unconfigured> {
             state: Unconfigured,
         }
     }
+    pub fn drained(&mut self) -> Drained<'_> {
+        Drained { barrier: None }
+    }
+    pub fn reset(mut self) -> Result<Self, (Self, ActivateError)> {
+        match self.backend.reset() {
+            Ok(()) => Ok(self),
+            Err(error) => Err((self, error)),
+        }
+    }
     pub fn configure(self, features: u64) -> Result<Device<B, Configured>, (Self, ActivateError)> {
         if features & !self.backend.features() != 0 {
             return Err((self, invalid("unsupported device features")));
@@ -197,6 +185,10 @@ impl<B: Backend> Device<B, Unconfigured> {
     }
 }
 impl<B: Backend> Device<B, Configured> {
+    pub fn drained(&mut self) -> Drained<'_> {
+        Drained { barrier: None }
+    }
+
     pub fn start(
         mut self,
         mut activation: VirtioActivate,
@@ -413,178 +405,6 @@ impl VirtioDeviceHost for Host {
                 participant.checkpoint(&checkpoint);
             }))
         }))
-    }
-}
-
-/// The dynamic boundary needed by transports and the wire decoder. Each
-/// variant owns a complete typed device; there is no independent active flag.
-#[derive(Debug)]
-pub enum Slot<B: Backend> {
-    Unconfigured(Device<B, Unconfigured>),
-    Configured(Device<B, Configured>),
-    Running(Device<B, Running>),
-    Quiescing(Device<B, Quiescing>),
-    Quiesced(Device<B, Quiesced>),
-    Stopping(Device<B, Stopping>),
-    Failed(Device<B, Failed>),
-    Vacant,
-}
-impl<B: Backend> Slot<B> {
-    pub fn new(backend: B) -> Self {
-        Self::Unconfigured(Device::new(backend))
-    }
-    fn take(&mut self) -> Self {
-        std::mem::replace(self, Self::Vacant)
-    }
-    fn backend(&self) -> &B {
-        match self {
-            Self::Unconfigured(d) => &d.backend,
-            Self::Configured(d) => &d.backend,
-            Self::Running(d) => &d.backend,
-            Self::Quiescing(d) => &d.backend,
-            Self::Quiesced(d) => &d.backend,
-            Self::Stopping(d) => &d.backend,
-            Self::Failed(d) => &d.backend,
-            Self::Vacant => panic!("device transition interrupted"),
-        }
-    }
-    pub fn features(&self) -> u64 {
-        self.backend().features()
-    }
-    pub fn queue_max_sizes(&self) -> &[u16] {
-        self.backend().queue_max_sizes()
-    }
-    pub fn read_config(&self, o: u64, d: &mut [u8]) {
-        self.backend().read_config(o, d);
-    }
-    pub fn write_config(&mut self, o: u64, data: &[u8]) {
-        match self {
-            Self::Unconfigured(d) => d.write_config(o, data),
-            Self::Configured(d) => d.write_config(o, data),
-            Self::Running(d) => d.write_config(o, data),
-            Self::Quiescing(d) => d.write_config(o, data),
-            Self::Quiesced(d) => d.write_config(o, data),
-            Self::Stopping(d) => d.write_config(o, data),
-            Self::Failed(d) => d.write_config(o, data),
-            Self::Vacant => (),
-        }
-    }
-    pub fn drained(&mut self) -> Result<Drained<'_>, ActivateError> {
-        match self {
-            Self::Quiesced(device) => Ok(device.drained()),
-            Self::Unconfigured(_) | Self::Configured(_) => Ok(Drained { barrier: None }),
-            _ => Err(invalid("device has not drained")),
-        }
-    }
-    pub fn active(&self) -> bool {
-        !matches!(self, Self::Unconfigured(_) | Self::Configured(_))
-    }
-    pub fn start(&mut self, activation: VirtioActivate) -> Result<(), ActivateError> {
-        let features = activation.negotiated_features();
-        let device = match self.take() {
-            Self::Unconfigured(d) => d,
-            other => {
-                *self = other;
-                return Err(invalid("device already started"));
-            }
-        };
-        let device = match device.configure(features) {
-            Ok(d) => d,
-            Err((d, e)) => {
-                *self = Self::Unconfigured(d);
-                return Err(e);
-            }
-        };
-        match device.start(activation) {
-            Ok(d) => {
-                *self = Self::Running(d);
-                Ok(())
-            }
-            Err((d, e)) => {
-                *self = Self::Failed(d);
-                Err(e)
-            }
-        }
-    }
-    pub fn quiesce(&mut self) -> Result<(), ActivateError> {
-        let d = match self.take() {
-            Self::Running(d) => d.request_quiesce(),
-            Self::Quiescing(d) => d,
-            other @ (Self::Quiesced(_) | Self::Unconfigured(_) | Self::Configured(_)) => {
-                *self = other;
-                return Ok(());
-            }
-            other => {
-                *self = other;
-                return Err(invalid("device cannot drain"));
-            }
-        };
-        match d.finish(Duration::from_secs(5)) {
-            Ok(d) => {
-                *self = Self::Quiesced(d);
-                Ok(())
-            }
-            Err((d, e)) => {
-                *self = Self::Quiescing(d);
-                Err(e)
-            }
-        }
-    }
-    pub fn resume(&mut self) -> Result<(), ActivateError> {
-        match self.take() {
-            Self::Quiesced(d) => match d.resume() {
-                Ok(d) => {
-                    *self = Self::Running(d);
-                    Ok(())
-                }
-                Err((d, e)) => {
-                    *self = Self::Quiescing(d);
-                    Err(e)
-                }
-            },
-            other @ (Self::Running(_) | Self::Unconfigured(_) | Self::Configured(_)) => {
-                *self = other;
-                Ok(())
-            }
-            other => {
-                *self = other;
-                Err(invalid("device cannot resume before drain"))
-            }
-        }
-    }
-    pub fn request_stop(&mut self) {
-        *self = match self.take() {
-            Self::Running(d) => Self::Stopping(d.request_stop()),
-            Self::Quiescing(d) => Self::Stopping(d.request_stop()),
-            Self::Quiesced(d) => Self::Stopping(d.request_stop()),
-            other => other,
-        };
-    }
-    pub fn reset(&mut self) -> Result<(), ActivateError> {
-        self.request_stop();
-        match self.take() {
-            Self::Stopping(d) => match d.join() {
-                Ok(d) => {
-                    *self = Self::Unconfigured(d);
-                    Ok(())
-                }
-                Err((d, e)) => {
-                    *self = Self::Failed(d);
-                    Err(e)
-                }
-            },
-            Self::Unconfigured(mut d) => {
-                let r = d.backend.reset();
-                *self = Self::Unconfigured(d);
-                r
-            }
-            other => {
-                *self = other;
-                Err(invalid(
-                    "device cannot reset after failed activation or retirement",
-                ))
-            }
-        }
     }
 }
 

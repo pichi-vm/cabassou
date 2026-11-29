@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::io;
-use std::num::Wrapping;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -10,6 +9,7 @@ use std::sync::{
 
 use crate::native::{self, MemoryExport, NotificationRole, RamView};
 use crate::queue::Geometry;
+use crate::slot::Slot;
 use crate::wire::{
     self as wire, Frame,
     request::{
@@ -21,7 +21,7 @@ use crate::wire::{
     },
 };
 use crate::{Channel, MAX_RESOURCES, Resource};
-use cabassou_virtio::lifecycle::{Backend as DeviceBackend, Slot};
+use cabassou_virtio::lifecycle::Backend as DeviceBackend;
 use cabassou_virtio::shared::WriteNotification;
 use cabassou_virtio::shared::{
     Interrupt, MappedSharedMemory, SharedAccess, SharedMemory, SharedMemoryError, SharedRange,
@@ -147,6 +147,7 @@ struct Ring {
     geometry: Geometry,
     base: u16,
     control: crate::ring::State,
+    worker: Option<cabassou_virtio::Queue>,
     dirty: bool,
     kick: Arc<Endpoint>,
     call: Arc<Endpoint>,
@@ -154,11 +155,13 @@ struct Ring {
 
 impl Ring {
     fn new(max: u16) -> Self {
+        let (control, worker) = crate::ring::State::new(max);
         Self {
             max,
             geometry: Geometry::default(),
             base: 0,
-            control: crate::ring::State::default(),
+            control,
+            worker: Some(worker),
             dirty: true,
             kick: Arc::default(),
             call: Arc::default(),
@@ -213,7 +216,11 @@ impl<B: DeviceBackend> Backend<B> {
         let mut kicks = Vec::new();
         let mut interrupts = Vec::new();
         for ring in &mut self.rings {
-            queues.push(ring.control.worker_queue(ring.max));
+            queues.push(
+                ring.worker
+                    .take()
+                    .ok_or_else(|| io::Error::other("queue endpoint already consumed"))?,
+            );
             kicks.push(Kick::from_notification(ring.kick.clone()));
             let call = Arc::clone(&ring.call);
             let state = self.notification_state.clone();
@@ -564,12 +571,12 @@ impl<B: DeviceBackend> Backend<B> {
                     if ring.dirty {
                         let mut queue =
                             crate::queue::admit(ring.geometry.clone(), ring.max, &self.memory)?;
-                        queue.next_avail = Wrapping(ring.base);
-                        queue.next_used = Wrapping(u16::from_le(
+                        queue.next_avail = ring.base;
+                        queue.next_used = u16::from_le(
                             self.memory
                                 .read_obj::<u16>(GuestAddress(ring.geometry.used + 2))
                                 .map_err(io::Error::other)?,
-                        ));
+                        );
                         ring.control.configure(queue)?;
                         ring.dirty = false;
                     }

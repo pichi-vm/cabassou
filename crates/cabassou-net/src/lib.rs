@@ -124,13 +124,9 @@ impl VirtioNet {
 }
 
 impl Backend for VirtioNet {
-    fn config_len(&self) -> usize {
-        8
-    }
+    const CONFIG_SIZE: usize = 8;
 
-    fn device_type(&self) -> u32 {
-        VIRTIO_ID_NET
-    }
+    const DEVICE_ID: u32 = VIRTIO_ID_NET;
 
     fn num_queues(&self) -> usize {
         2
@@ -539,7 +535,7 @@ mod tests {
     fn config_advertises_mac_and_link() {
         let mac = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
         let dev = VirtioNet::null(mac);
-        assert_eq!(dev.device_type(), VIRTIO_ID_NET);
+        assert_eq!(VirtioNet::DEVICE_ID, VIRTIO_ID_NET);
         assert_eq!(dev.num_queues(), 2);
         let mut cfg = [0u8; 8];
         dev.read_config(0, &mut cfg);
@@ -571,12 +567,17 @@ mod tests {
     }
 
     fn ready_queue(desc: u64, avail: u64, used: u64) -> Queue {
-        let mut q = Queue::new(16);
-        q.size = 16;
-        q.ready = true;
-        q.desc_table = GuestAddress(desc);
-        q.avail_ring = GuestAddress(avail);
-        q.used_ring = GuestAddress(used);
+        let q = Queue::from_config(
+            16,
+            cabassou_virtio::queue::QueueConfig {
+                size: 16,
+                desc_table: GuestAddress(desc),
+                avail_ring: GuestAddress(avail),
+                used_ring: GuestAddress(used),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         q
     }
 
@@ -593,16 +594,16 @@ mod tests {
         frame.extend_from_slice(payload);
         mem.write(&frame, GuestAddress(0x5000)).unwrap();
 
-        mem.write_obj::<u64>(0x5000, q.desc_table).unwrap();
-        mem.write_obj::<u32>(frame.len() as u32, q.desc_table.unchecked_add(8))
+        mem.write_obj::<u64>(0x5000, q.desc_table()).unwrap();
+        mem.write_obj::<u32>(frame.len() as u32, q.desc_table().unchecked_add(8))
             .unwrap();
-        mem.write_obj::<u16>(0, q.desc_table.unchecked_add(12))
+        mem.write_obj::<u16>(0, q.desc_table().unchecked_add(12))
             .unwrap(); // readable
-        mem.write_obj::<u16>(0, q.desc_table.unchecked_add(14))
+        mem.write_obj::<u16>(0, q.desc_table().unchecked_add(14))
             .unwrap();
-        mem.write_obj::<u16>(0, q.avail_ring.unchecked_add(4))
+        mem.write_obj::<u16>(0, q.avail_ring().unchecked_add(4))
             .unwrap();
-        mem.write_obj::<u16>(1, q.avail_ring.unchecked_add(2))
+        mem.write_obj::<u16>(1, q.avail_ring().unchecked_add(2))
             .unwrap();
 
         let qmem: Arc<dyn QueueMemory> =
@@ -630,18 +631,18 @@ mod tests {
             let mut frame = vec![0u8; NET_HDR_LEN];
             frame.extend_from_slice(payload);
             mem.write(&frame, GuestAddress(0x5000)).unwrap();
-            mem.write_obj::<u32>(5, q.desc_table.unchecked_add(8))
+            mem.write_obj::<u32>(5, q.desc_table().unchecked_add(8))
                 .unwrap();
             mem.write_obj::<u16>(
                 cabassou_virtio::queue::VIRTQ_DESC_F_NEXT,
-                q.desc_table.unchecked_add(12),
+                q.desc_table().unchecked_add(12),
             )
             .unwrap();
-            mem.write_obj::<u16>(1, q.desc_table.unchecked_add(14))
+            mem.write_obj::<u16>(1, q.desc_table().unchecked_add(14))
                 .unwrap();
-            mem.write_obj::<u64>(0x5005, q.desc_table.unchecked_add(16))
+            mem.write_obj::<u64>(0x5005, q.desc_table().unchecked_add(16))
                 .unwrap();
-            mem.write_obj::<u32>((frame.len() - 5) as u32, q.desc_table.unchecked_add(24))
+            mem.write_obj::<u32>((frame.len() - 5) as u32, q.desc_table().unchecked_add(24))
                 .unwrap();
             let out = read_tx_frame(&qmem, &bmem, q.pop(&qmem).expect("pop"), &mut scratch);
             assert_eq!(out, (!payload.is_empty()).then_some(payload));
@@ -653,9 +654,9 @@ mod tests {
         frame.extend(vec![0x64; MAX_FRAME_LEN + 1]);
         mem.write(&frame, GuestAddress(0x5000)).unwrap();
         let q = ready_queue(0x100, 0x1000, 0x2000);
-        mem.write_obj::<u32>(frame.len() as u32, q.desc_table.unchecked_add(8))
+        mem.write_obj::<u32>(frame.len() as u32, q.desc_table().unchecked_add(8))
             .unwrap();
-        mem.write_obj::<u16>(0, q.desc_table.unchecked_add(12))
+        mem.write_obj::<u16>(0, q.desc_table().unchecked_add(12))
             .unwrap();
         let backend = Arc::new(MockBackend::default());
         let sender: Arc<dyn NetBackend> = backend.clone();
@@ -689,16 +690,16 @@ mod tests {
         let q = ready_queue(0x100, 0x1000, 0x2000);
 
         // One writable descriptor at 0x5000, 2048 bytes.
-        mem.write_obj::<u64>(0x5000, q.desc_table).unwrap();
-        mem.write_obj::<u32>(2048, q.desc_table.unchecked_add(8))
+        mem.write_obj::<u64>(0x5000, q.desc_table()).unwrap();
+        mem.write_obj::<u32>(2048, q.desc_table().unchecked_add(8))
             .unwrap();
-        mem.write_obj::<u16>(VIRTQ_DESC_F_WRITE, q.desc_table.unchecked_add(12))
+        mem.write_obj::<u16>(VIRTQ_DESC_F_WRITE, q.desc_table().unchecked_add(12))
             .unwrap();
-        mem.write_obj::<u16>(0, q.desc_table.unchecked_add(14))
+        mem.write_obj::<u16>(0, q.desc_table().unchecked_add(14))
             .unwrap();
-        mem.write_obj::<u16>(0, q.avail_ring.unchecked_add(4))
+        mem.write_obj::<u16>(0, q.avail_ring().unchecked_add(4))
             .unwrap();
-        mem.write_obj::<u16>(1, q.avail_ring.unchecked_add(2))
+        mem.write_obj::<u16>(1, q.avail_ring().unchecked_add(2))
             .unwrap();
 
         let qmem: Arc<dyn QueueMemory> =
@@ -746,13 +747,13 @@ mod tests {
 
         let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let q = ready_queue(0x100, 0x1000, 0x2000);
-        mem.write_obj::<u64>(0x5000, q.desc_table).unwrap();
-        mem.write_obj::<u32>(2048, q.desc_table.unchecked_add(8))
+        mem.write_obj::<u64>(0x5000, q.desc_table()).unwrap();
+        mem.write_obj::<u32>(2048, q.desc_table().unchecked_add(8))
             .unwrap();
-        mem.write_obj::<u16>(VIRTQ_DESC_F_WRITE, q.desc_table.unchecked_add(12))
+        mem.write_obj::<u16>(VIRTQ_DESC_F_WRITE, q.desc_table().unchecked_add(12))
             .unwrap();
         // avail_idx == next_avail (0) → empty ring.
-        mem.write_obj::<u16>(0, q.avail_ring.unchecked_add(2))
+        mem.write_obj::<u16>(0, q.avail_ring().unchecked_add(2))
             .unwrap();
         let qmem: Arc<dyn QueueMemory> =
             Arc::new(SharedQueueMemory::new(vec![shared(&mem, 0, 0x4000)]));
@@ -801,20 +802,28 @@ mod tests {
         // A single frame, a burst, a burst over the limit, and a starved ring.
         for (count, available, signals) in [(1, 1, 1), (3, 3, 1), (65, 65, 2), (3, 1, 2)] {
             let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
-            let mut q = ready_queue(0x100, 0x1000, 0x2000);
-            q.max_size = 128;
-            q.size = 128;
+            let q = Queue::from_config(
+                128,
+                cabassou_virtio::queue::QueueConfig {
+                    size: 128,
+                    desc_table: GuestAddress(0x100),
+                    avail_ring: GuestAddress(0x1000),
+                    used_ring: GuestAddress(0x2000),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             assert!(q.is_valid(0x10000));
             for i in 0..count {
-                let desc = q.desc_table.unchecked_add(i as u64 * 16);
+                let desc = q.desc_table().unchecked_add(i as u64 * 16);
                 mem.write_obj::<u64>(0x5000 + i as u64 * 32, desc).unwrap();
                 mem.write_obj::<u32>(32, desc.unchecked_add(8)).unwrap();
                 mem.write_obj::<u16>(VIRTQ_DESC_F_WRITE, desc.unchecked_add(12))
                     .unwrap();
-                mem.write_obj::<u16>(i as u16, q.avail_ring.unchecked_add(4 + i as u64 * 2))
+                mem.write_obj::<u16>(i as u16, q.avail_ring().unchecked_add(4 + i as u64 * 2))
                     .unwrap();
             }
-            mem.write_obj::<u16>(available as u16, q.avail_ring.unchecked_add(2))
+            mem.write_obj::<u16>(available as u16, q.avail_ring().unchecked_add(2))
                 .unwrap();
             let qmem: Arc<dyn QueueMemory> =
                 Arc::new(SharedQueueMemory::new(vec![shared(&mem, 0, 0x4000)]));

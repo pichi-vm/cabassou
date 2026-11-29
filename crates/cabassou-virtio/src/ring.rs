@@ -3,7 +3,7 @@
 //!
 //! ```compile_fail
 //! use cabassou_virtio::ring::{Ring, Started, Enabled};
-//! fn configure(ring: Ring<Started, Enabled>, queue: cabassou_virtio::Queue) {
+//! fn configure(ring: Ring<Started, Enabled>, queue: cabassou_virtio::queue::QueueConfig) {
 //!     ring.configure(queue);
 //! }
 //! ```
@@ -11,7 +11,7 @@
 //! use cabassou_virtio::ring::{Ring, Unconfigured, Disabled};
 //! fn start(ring: Ring<Unconfigured, Disabled>) { ring.start(); }
 //! ```
-use crate::{ActivateError, Queue, lifecycle::Drained, queue::QueueControl};
+use crate::{ActivateError, Queue, lifecycle::Drained, queue::QueueConfig, queue::QueueControl};
 use std::{
     marker::PhantomData,
     sync::{Arc, atomic::Ordering},
@@ -46,33 +46,32 @@ impl Enablement for Disabled {}
 #[derive(Debug)]
 pub struct Ring<L: Life, E: Enablement> {
     control: Arc<QueueControl>,
+    max: u16,
     state: PhantomData<(L, E)>,
 }
 impl Ring<Unconfigured, Disabled> {
-    pub fn new() -> Self {
-        Self {
-            control: Arc::default(),
-            state: PhantomData,
-        }
-    }
-}
-impl Default for Ring<Unconfigured, Disabled> {
-    fn default() -> Self {
-        Self::new()
+    /// Create one control owner and exactly one worker endpoint.
+    pub fn new(max: u16) -> (Self, Queue) {
+        let control = Arc::default();
+        let mut queue = Queue::new(max);
+        queue.control_with(Arc::clone(&control));
+        (
+            Self {
+                control,
+                max,
+                state: PhantomData,
+            },
+            queue,
+        )
     }
 }
 impl<L: Life, E: Enablement> Ring<L, E> {
     fn transition<N: Life, F: Enablement>(self) -> Ring<N, F> {
         Ring {
             control: self.control,
+            max: self.max,
             state: PhantomData,
         }
-    }
-    /// The worker endpoint has no authority to reconfigure or start the ring.
-    pub fn worker_queue(&self, max: u16) -> Queue {
-        let mut queue = Queue::new(max);
-        queue.control_with(Arc::clone(&self.control));
-        queue
     }
     pub fn enable(self, drained: &Drained<'_>) -> Result<Ring<L, Enabled>, (Self, ActivateError)> {
         if let Err(error) = drained.check(&self.control) {
@@ -91,24 +90,22 @@ impl<L: Life, E: Enablement> Ring<L, E> {
         self.control.enabled.store(false, Ordering::Release);
         Ok(self.transition())
     }
-    fn install(self, queue: Queue) -> Result<Ring<Stopped, E>, (Self, ActivateError)> {
-        if !queue.is_valid(u64::MAX) {
-            return Err((
-                self,
-                ActivateError::InvalidConfig("invalid queue geometry".into()),
-            ));
-        }
+    fn install(self, config: QueueConfig) -> Result<Ring<Stopped, E>, (Self, ActivateError)> {
+        let queue = match Queue::from_config(self.max, config) {
+            Ok(queue) => queue,
+            Err(error) => return Err((self, error)),
+        };
         self.control.configure(queue);
         Ok(self.transition())
     }
 }
 impl<E: Enablement> Ring<Unconfigured, E> {
-    pub fn configure(self, queue: Queue) -> Result<Ring<Stopped, E>, (Self, ActivateError)> {
+    pub fn configure(self, queue: QueueConfig) -> Result<Ring<Stopped, E>, (Self, ActivateError)> {
         self.install(queue)
     }
 }
 impl<E: Enablement> Ring<Stopped, E> {
-    pub fn configure(self, queue: Queue) -> Result<Self, (Self, ActivateError)> {
+    pub fn configure(self, queue: QueueConfig) -> Result<Self, (Self, ActivateError)> {
         self.install(queue)
     }
     pub fn start(self) -> Ring<Started, E> {

@@ -334,22 +334,19 @@ impl VirtioConsole {
     /// Receive terminal sizes directly from a caller over a private local
     /// endpoint. Enables the standard MULTIPORT resize control messages even
     /// when the console has no named data ports. No guest agent is involved.
-    pub fn with_resize(mut self, path: &std::path::Path) -> io::Result<Self> {
-        let current = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        self.resize = Some(Arc::new(Mutex::new(resize::Input::Local(
-            resize::Receiver::bind(path, Arc::clone(&current))?,
-        ))));
-        self.size = Some(current);
+    pub fn with_resize(mut self, receiver: resize::Receiver) -> Self {
+        self.size = Some(receiver.current());
+        self.resize = Some(Arc::new(Mutex::new(resize::Input::Local(receiver))));
         self.queue_sizes.resize(4 + 2 * self.ports.len(), QUEUE_MAX);
-        Ok(self)
+        self
     }
 
     /// Accept terminal-size updates through a granted, nonblocking pipe.
     #[must_use]
-    pub fn with_size_pipe(mut self, file: std::fs::File) -> Self {
+    pub fn with_size_pipe(mut self, pipe: pipe::PipeEnd) -> Self {
         let current = Arc::new(std::sync::atomic::AtomicU32::new(0));
         self.resize = Some(Arc::new(Mutex::new(resize::Input::pipe(
-            file,
+            pipe,
             Arc::clone(&current),
         ))));
         self.size = Some(current);
@@ -364,13 +361,9 @@ impl VirtioConsole {
 }
 
 impl Backend for VirtioConsole {
-    fn config_len(&self) -> usize {
-        12
-    }
+    const CONFIG_SIZE: usize = 12;
 
-    fn device_type(&self) -> u32 {
-        VIRTIO_ID_CONSOLE
-    }
+    const DEVICE_ID: u32 = VIRTIO_ID_CONSOLE;
 
     fn num_queues(&self) -> usize {
         self.queue_sizes.len()
@@ -1378,23 +1371,28 @@ mod tests {
     #[test]
     fn rx_drains_pending_input_into_guest_buffer() {
         let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
-        let mut queue = Queue::new(16);
-        queue.size = 16;
-        queue.ready = true;
-        queue.desc_table = GuestAddress(0x100);
-        queue.avail_ring = GuestAddress(0x1000);
-        queue.used_ring = GuestAddress(0x2000);
+        let queue = Queue::from_config(
+            16,
+            cabassou_virtio::queue::QueueConfig {
+                size: 16,
+                desc_table: GuestAddress(0x100),
+                avail_ring: GuestAddress(0x1000),
+                used_ring: GuestAddress(0x2000),
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
-        mem.write_obj::<u64>(0x5000, queue.desc_table).unwrap();
-        mem.write_obj::<u32>(8, queue.desc_table.unchecked_add(8))
+        mem.write_obj::<u64>(0x5000, queue.desc_table()).unwrap();
+        mem.write_obj::<u32>(8, queue.desc_table().unchecked_add(8))
             .unwrap();
-        mem.write_obj::<u16>(VIRTQ_DESC_F_WRITE, queue.desc_table.unchecked_add(12))
+        mem.write_obj::<u16>(VIRTQ_DESC_F_WRITE, queue.desc_table().unchecked_add(12))
             .unwrap();
-        mem.write_obj::<u16>(0, queue.desc_table.unchecked_add(14))
+        mem.write_obj::<u16>(0, queue.desc_table().unchecked_add(14))
             .unwrap();
-        mem.write_obj::<u16>(0, queue.avail_ring.unchecked_add(4))
+        mem.write_obj::<u16>(0, queue.avail_ring().unchecked_add(4))
             .unwrap();
-        mem.write_obj::<u16>(1, queue.avail_ring.unchecked_add(2))
+        mem.write_obj::<u16>(1, queue.avail_ring().unchecked_add(2))
             .unwrap();
 
         let queue_shared = Arc::new(MappedSharedMemory::new(
@@ -1465,23 +1463,28 @@ mod tests {
         let queue_memory: Arc<dyn QueueMemory> = Arc::new(SharedQueueMemory::new(vec![shared]));
         let buffer_memory: Arc<dyn VirtioMemory> =
             Arc::new(SharedVirtioMemory::new(vec![buffer_shared]));
-        let mut queue = Queue::new(16);
-        queue.size = 16;
-        queue.ready = true;
-        queue.desc_table = GuestAddress(0x100);
-        queue.avail_ring = GuestAddress(0x1000);
-        queue.used_ring = GuestAddress(0x2000);
+        let queue = Queue::from_config(
+            16,
+            cabassou_virtio::queue::QueueConfig {
+                size: 16,
+                desc_table: GuestAddress(0x100),
+                avail_ring: GuestAddress(0x1000),
+                used_ring: GuestAddress(0x2000),
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
-        mem.write_obj::<u64>(0x5000, queue.desc_table).unwrap();
-        mem.write_obj::<u32>(8, queue.desc_table.unchecked_add(8))
+        mem.write_obj::<u64>(0x5000, queue.desc_table()).unwrap();
+        mem.write_obj::<u32>(8, queue.desc_table().unchecked_add(8))
             .unwrap();
-        mem.write_obj::<u16>(VIRTQ_DESC_F_WRITE, queue.desc_table.unchecked_add(12))
+        mem.write_obj::<u16>(VIRTQ_DESC_F_WRITE, queue.desc_table().unchecked_add(12))
             .unwrap();
-        mem.write_obj::<u16>(0, queue.desc_table.unchecked_add(14))
+        mem.write_obj::<u16>(0, queue.desc_table().unchecked_add(14))
             .unwrap();
-        mem.write_obj::<u16>(0, queue.avail_ring.unchecked_add(4))
+        mem.write_obj::<u16>(0, queue.avail_ring().unchecked_add(4))
             .unwrap();
-        mem.write_obj::<u16>(1, queue.avail_ring.unchecked_add(2))
+        mem.write_obj::<u16>(1, queue.avail_ring().unchecked_add(2))
             .unwrap();
 
         let queue = Arc::new(Mutex::new(queue));
@@ -1527,23 +1530,28 @@ mod tests {
             Arc::new(SharedQueueMemory::new(vec![queue_shared]));
         let buffer_memory: Arc<dyn VirtioMemory> =
             Arc::new(SharedVirtioMemory::new(vec![buffer_shared]));
-        let mut queue = Queue::new(16);
-        queue.size = 16;
-        queue.ready = true;
-        queue.desc_table = GuestAddress(0x100);
-        queue.avail_ring = GuestAddress(0x1000);
-        queue.used_ring = GuestAddress(0x2000);
+        let queue = Queue::from_config(
+            16,
+            cabassou_virtio::queue::QueueConfig {
+                size: 16,
+                desc_table: GuestAddress(0x100),
+                avail_ring: GuestAddress(0x1000),
+                used_ring: GuestAddress(0x2000),
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
-        mem.write_obj::<u64>(0x5000, queue.desc_table).unwrap();
-        mem.write_obj::<u32>(8, queue.desc_table.unchecked_add(8))
+        mem.write_obj::<u64>(0x5000, queue.desc_table()).unwrap();
+        mem.write_obj::<u32>(8, queue.desc_table().unchecked_add(8))
             .unwrap();
-        mem.write_obj::<u16>(VIRTQ_DESC_F_WRITE, queue.desc_table.unchecked_add(12))
+        mem.write_obj::<u16>(VIRTQ_DESC_F_WRITE, queue.desc_table().unchecked_add(12))
             .unwrap();
-        mem.write_obj::<u16>(0, queue.desc_table.unchecked_add(14))
+        mem.write_obj::<u16>(0, queue.desc_table().unchecked_add(14))
             .unwrap();
-        mem.write_obj::<u16>(0, queue.avail_ring.unchecked_add(4))
+        mem.write_obj::<u16>(0, queue.avail_ring().unchecked_add(4))
             .unwrap();
-        mem.write_obj::<u16>(1, queue.avail_ring.unchecked_add(2))
+        mem.write_obj::<u16>(1, queue.avail_ring().unchecked_add(2))
             .unwrap();
 
         let queue = Arc::new(Mutex::new(queue));
@@ -1577,25 +1585,30 @@ mod tests {
         fn new(count: u16, len: u32, writable: bool) -> Self {
             const BUFFER_BASE: u64 = 0x5000;
             let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
-            let mut queue = Queue::new(16);
-            queue.size = 16;
-            queue.ready = true;
-            queue.desc_table = GuestAddress(0x100);
-            queue.avail_ring = GuestAddress(0x1000);
-            queue.used_ring = GuestAddress(0x2000);
+            let queue = Queue::from_config(
+                16,
+                cabassou_virtio::queue::QueueConfig {
+                    size: 16,
+                    desc_table: GuestAddress(0x100),
+                    avail_ring: GuestAddress(0x1000),
+                    used_ring: GuestAddress(0x2000),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
 
             let flags = if writable { VIRTQ_DESC_F_WRITE } else { 0 };
             for i in 0..count {
-                let desc = queue.desc_table.unchecked_add(u64::from(i) * 16);
+                let desc = queue.desc_table().unchecked_add(u64::from(i) * 16);
                 mem.write_obj::<u64>(BUFFER_BASE + u64::from(i) * u64::from(len), desc)
                     .unwrap();
                 mem.write_obj::<u32>(len, desc.unchecked_add(8)).unwrap();
                 mem.write_obj::<u16>(flags, desc.unchecked_add(12)).unwrap();
                 mem.write_obj::<u16>(0, desc.unchecked_add(14)).unwrap();
-                mem.write_obj::<u16>(i, queue.avail_ring.unchecked_add(4 + u64::from(i) * 2))
+                mem.write_obj::<u16>(i, queue.avail_ring().unchecked_add(4 + u64::from(i) * 2))
                     .unwrap();
             }
-            mem.write_obj::<u16>(count, queue.avail_ring.unchecked_add(2))
+            mem.write_obj::<u16>(count, queue.avail_ring().unchecked_add(2))
                 .unwrap();
 
             let shared = |base, size| {
@@ -1790,12 +1803,19 @@ mod tests {
             &live,
             &tq.queue_memory,
             &tq.buffer_memory,
-            tq.queue.lock().expect("queue").clone(),
+            Arc::try_unwrap(tq.queue)
+                .expect("single queue owner")
+                .into_inner()
+                .unwrap(),
             None,
             &token(&stop),
         );
 
-        assert_eq!(tq.get(0, 5), b"hello");
+        let mut received = [0; 5];
+        tq.mem
+            .read_slice(&mut received, GuestAddress(tq.buffer_base))
+            .unwrap();
+        assert_eq!(&received, b"hello");
         assert_eq!(
             plane.pop_outbound(),
             Some(ControlMessage::new(1, control::event::PORT_OPEN, 0)),
@@ -1817,7 +1837,10 @@ mod tests {
         let plane = plane_with_one_named_port();
         let live = liveness(1, 1, &plane);
         let stop = Arc::new(AtomicBool::new(false));
-        let queue = tq.queue.lock().expect("queue").clone();
+        let queue = Arc::try_unwrap(tq.queue)
+            .expect("single queue owner")
+            .into_inner()
+            .unwrap();
 
         let stopper = Arc::clone(&stop);
         let reader = thread::spawn(move || {
