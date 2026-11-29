@@ -231,6 +231,7 @@ mod tests {
         let mut receiver = Receiver::from_file(acquired::acquire(&endpoint)?)?;
         let current = receiver.current();
         let mut receive = move || receiver.poll();
+        assert_eq!(receive()?, None); // Arm the acquired Windows pipe instance.
         let mut first = connect(&endpoint)?;
         first.write_all(&[44, 1])?; // 300 columns; rows have not arrived yet.
         assert_eq!(receive()?, None);
@@ -246,6 +247,7 @@ mod tests {
         };
         assert_eq!((size.cols.get(), size.rows.get()), (300, 77));
         drop(first);
+        assert_eq!(receive()?, None); // Rearm after the completed connection.
 
         // An abandoned partial message cannot hold the next caller forever.
         let mut stalled = connect(&endpoint)?;
