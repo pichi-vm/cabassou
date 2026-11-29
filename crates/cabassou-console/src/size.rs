@@ -1,16 +1,16 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Dillo's console-resize endpoint accepts columns then rows as two LE u16s.
+//! The standalone console-resize endpoint accepts columns then rows as two LE u16s.
 //! Each connection sends one four-byte update; there is no response or backlog.
-//! Keep the sender open until Dillo closes its end after consuming the update;
+//! Keep the sender open until the receiver closes its end after consuming the update;
 //! an early Windows client close can discard a not-yet-accepted connection.
 
 #![forbid(unsafe_code)]
 
 use std::num::NonZeroU16;
 
-/// A nonempty terminal size. The endpoint is a private caller–Dillo contract;
+/// A nonempty terminal size. The endpoint is a local console-control contract;
 /// it is independent of any process monitor or guest command protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConsoleSize {

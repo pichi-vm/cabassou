@@ -7,6 +7,8 @@ use std::{io, path::PathBuf};
 mod host_io;
 #[path = "executable/ports.rs"]
 mod ports;
+#[path = "executable/resize.rs"]
+mod resize;
 
 #[derive(FromArgs)]
 /// Standalone virtio-console vhost-user backend.
@@ -23,6 +25,10 @@ struct Args {
     /// JSON file describing named ports and their input/output pipe paths
     #[argh(option)]
     ports: Option<PathBuf>,
+    /// resize endpoint: one columns/rows LE-u16 pair per connection;
+    /// the caller removes the Unix socket pathname after the backend exits
+    #[argh(option)]
+    resize: Option<PathBuf>,
 }
 fn main() -> io::Result<()> {
     env_logger::init();
@@ -41,13 +47,16 @@ fn main() -> io::Result<()> {
                 }
                 files.push(host_io::output(&args.output)?);
                 let ports = ports::acquire(args.ports.as_deref(), &mut files)?;
+                if let Some(path) = &args.resize {
+                    files.push(resize::acquire(path)?);
+                }
                 Ok(Prepared {
-                    config: (args.input.is_some(), ports),
+                    config: (args.input.is_some(), ports, args.resize.is_some()),
                     files,
                     policy: Policy::new(),
                 })
             },
-            |(has_input, ports), files| {
+            |(has_input, ports, has_resize), files| {
                 let mut files = files.into_iter();
                 let input: Box<dyn io::Read + Send> = if has_input {
                     Box::new(host_io::Input::new(
@@ -58,13 +67,25 @@ fn main() -> io::Result<()> {
                 };
                 let output = files.next().ok_or(io::ErrorKind::InvalidInput)?;
                 let ports = ports::construct(ports, &mut files)?;
+                let resize = if has_resize {
+                    Some(cabassou_console::resize::Receiver::from_file(
+                        files.next().ok_or(io::ErrorKind::InvalidInput)?,
+                    )?)
+                } else {
+                    None
+                };
                 if files.next().is_some() {
                     return Err(io::ErrorKind::InvalidInput.into());
                 }
-                Ok(cabassou_console::VirtioConsole::with_ports(
+                let device = cabassou_console::VirtioConsole::with_ports(
                     cabassou_console::ConsoleIo::new(input, output)?,
                     ports,
-                ))
+                );
+                Ok(if let Some(resize) = resize {
+                    device.with_resize(resize)
+                } else {
+                    device
+                })
             },
         )
     }

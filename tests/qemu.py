@@ -336,6 +336,23 @@ def console(binary_dir, transport):
                         return None
                 assert wait_for(read_pipe, "named output pipe stayed empty") == b"to host"
             print("PASS console: QEMU negotiated a named port and transferred both directions", flush=True)
+        resize = Path(directory) / "resize.sock"
+        device = "vhost-user-test-device-pci,virtio-id=3,num_vqs=4,config_size=12"
+        with session(binary_dir, transport, "console", ["--output", str(output), "--resize", str(resize)], device) as guest:
+            guest.start(4)
+            for event in [0, 3]:  # DEVICE_READY, PORT_READY
+                guest.submit(3, [(0x4000, struct.pack("<IHH", 0, event, 1), False)])
+            for _ in range(3):  # PORT_ADD, CONSOLE_PORT, PORT_OPEN
+                guest.submit(2, [(0x4000, bytes(128), True)])
+            for cols, rows in [(300, 77), (81, 25)]:
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.connect(str(resize))
+                    dimensions = struct.pack("<HH", cols, rows)
+                    client.sendall(dimensions[:2])
+                    client.sendall(dimensions[2:])
+                    size = guest.submit(2, [(0x4000, bytes(128), True)])
+                    assert guest.read(0x4000, size) == struct.pack("<IHH", 0, 5, 0) + dimensions
+        print("PASS console: QEMU received resize events across host reconnects", flush=True)
 
 
 def filesystem(binary_dir, transport):
