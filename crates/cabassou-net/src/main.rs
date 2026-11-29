@@ -13,6 +13,9 @@ struct Args {
     /// guest MAC address in colon-separated hex
     #[argh(option)]
     mac: String,
+    /// JSON array of inbound host-to-guest port forwarding rules
+    #[argh(option)]
+    forwards: Option<PathBuf>,
 }
 fn main() -> io::Result<()> {
     env_logger::init();
@@ -34,18 +37,26 @@ fn main() -> io::Result<()> {
                 let mac: [u8; 6] = bytes.try_into().map_err(|_| {
                     io::Error::new(io::ErrorKind::InvalidInput, "MAC needs six bytes")
                 })?;
+                let forwards: Vec<cabassou_net::Forward> = args
+                    .forwards
+                    .map(|path| {
+                        serde_json::from_reader(std::fs::File::open(path)?)
+                            .map_err(io::Error::other)
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
                 Ok(Prepared {
-                    config: mac,
+                    config: (mac, forwards),
                     files: Vec::new(),
                     policy: Policy::new().network(cabassou_sandbox::Network::Ip),
                 })
             },
-            |mac, files| {
+            |(mac, forwards), files| {
                 if !files.is_empty() {
                     return Err(io::ErrorKind::InvalidInput.into());
                 }
                 let backend = cabassou_net::UserNetBackend::prepare(
-                    Vec::new(),
+                    forwards,
                     Arc::new(cabassou_net::HostNetwork),
                 )?
                 .start()?;
