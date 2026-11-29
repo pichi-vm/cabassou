@@ -62,7 +62,17 @@ mod tests {
             0
         );
         drop(guard);
-        assert_eq!(tcgetattr(&file).unwrap(), original);
+        let restored = tcgetattr(&file).unwrap();
+        assert_eq!(restored.input_flags, original.input_flags);
+        assert_eq!(restored.output_flags, original.output_flags);
+        assert_eq!(restored.control_flags, original.control_flags);
+        assert_eq!(restored.control_chars, original.control_chars);
+        // Darwin marks input for reprocessing when canonical mode is restored.
+        let pending = nix::sys::termios::LocalFlags::PENDIN;
+        assert_eq!(
+            restored.local_flags & !pending,
+            original.local_flags & !pending
+        );
         assert_eq!(fcntl(&file, FcntlArg::F_GETFL).unwrap(), flags);
     }
 }
