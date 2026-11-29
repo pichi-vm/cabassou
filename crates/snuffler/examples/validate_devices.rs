@@ -34,6 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(bench.rx.bytes, 256 * 1024);
     assert_eq!(bench.rx.verified, Some(true));
     assert_eq!(bench.udp_ok, Some(true));
+    assert_eq!(bench.forward_ok, Some(true));
     let vsock = report.vsock.as_ref().expect("missing vsock probe");
     assert!(
         vsock.connected && vsock.echo_ok && vsock.error.is_none(),

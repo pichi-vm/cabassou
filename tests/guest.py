@@ -114,6 +114,42 @@ def initramfs(snuffler, root):
     return archive
 
 
+@contextlib.contextmanager
+def forwarded_echo(address):
+    """Retry across guest boot, then require a complete host-to-guest echo."""
+    stop = threading.Event()
+    verified = []
+
+    def connect():
+        payload = b"cabassou-host-to-guest"
+        while not stop.is_set():
+            try:
+                with socket.create_connection(address, timeout=1) as connection:
+                    connection.sendall(payload)
+                    response = b""
+                    while len(response) < len(payload):
+                        data = connection.recv(len(payload) - len(response))
+                        if not data:
+                            break
+                        response += data
+                    if response == payload:
+                        verified.append(True)
+                        return
+            except OSError:
+                pass
+            stop.wait(0.1)
+
+    thread = threading.Thread(target=connect)
+    thread.start()
+    try:
+        yield
+        assert verified, "host did not receive the forwarded guest echo"
+    finally:
+        stop.set()
+        thread.join(timeout=3)
+        assert not thread.is_alive(), "forward connector did not retire"
+
+
 def run(args, arch, image, root):
     transport = args.transport
     binaries = args.binaries.resolve()
@@ -135,6 +171,13 @@ def run(args, arch, image, root):
         tcp = stack.enter_context(echo_socket(socket.AF_INET, socket.SOCK_STREAM, ("127.0.0.1", 0)))
         udp = stack.enter_context(echo_socket(socket.AF_INET, socket.SOCK_DGRAM, ("127.0.0.1", 0)))
         stack.enter_context(echo_socket(socket.AF_UNIX, socket.SOCK_STREAM, str(ports / "1234.sock")))
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            forward_address = probe.getsockname()
+        forwards = root / "forwards.json"
+        forwards.write_text(json.dumps([{"proto": "Tcp", "host_ip": "127.0.0.1",
+                                         "host_port": forward_address[1], "guest_port": 4545}]))
+        stack.enter_context(forwarded_echo(forward_address))
         devices = []
         children = []
 
@@ -159,7 +202,7 @@ def run(args, arch, image, root):
 
         backend("console", ["--output", console], 3, 2, 12)
         backend("blk", ["--image", disk], 2, 1, 48)
-        backend("net", ["--mac", "02:00:00:00:00:01"], 1, 2, 8)
+        backend("net", ["--mac", "02:00:00:00:00:01", "--forwards", forwards], 1, 2, 8)
         backend("vsock", ["--cid", "3", "--directory", ports], 19, 3, 8)
         backend("fs", ["--root", rw, "--tag", "ctx"], 26, 2, 40)
         backend("fs", ["--root", ro, "--tag", "roctx", "--read-only"], 26, 2, 40, "ro")
@@ -174,7 +217,7 @@ def run(args, arch, image, root):
             command += ["-global", "virtio-mmio.force-legacy=false"]
         command += ["-append", f"console={uart} console=hvc0 rdinit=/init panic=-1 "
                     "dillo.panic_report dillo.net_config=eth0,10.0.2.15/24 "
-                    "dillo.net_mac=02:00:00:00:00:01 "
+                    "dillo.net_mac=02:00:00:00:00:01 dillo.net_listen=4545 "
                     f"dillo.net_echo=10.0.2.2:{tcp[1]} dillo.net_udp=10.0.2.2:{udp[1]} "
                     "dillo.vsock_port=1234 dillo.virtiofs_suite=ctx dillo.virtiofs_ro_tag=roctx"]
         qemu = stack.enter_context(process(command, root / "qemu.log"))
