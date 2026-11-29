@@ -1,0 +1,602 @@
+// SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+//! AppContainer creation and owned child-process retirement.
+//!
+//! A private executable copy receives the container ACL. Exported filesystem
+//! permissions are not changed by this launcher.
+#![allow(unsafe_code)]
+
+use std::os::windows::{
+    ffi::OsStrExt,
+    io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
+    process::ExitStatusExt,
+};
+use std::{
+    ffi::{OsStr, OsString, c_void},
+    io,
+    mem::{size_of, size_of_val},
+    path::Path,
+    process::ExitStatus,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Security::{Authorization::*, Isolation::*, *},
+    Storage::FileSystem::*,
+    System::{
+        JobObjects::*, SystemServices::SE_GROUP_ENABLED, Threading::*, WindowsProgramming::*,
+    },
+};
+
+fn check(ok: i32) -> io::Result<()> {
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+fn wide(value: &OsStr) -> Vec<u16> {
+    value.encode_wide().chain(Some(0)).collect()
+}
+fn duplicate(handle: BorrowedHandle<'_>) -> io::Result<OwnedHandle> {
+    let mut duplicate = std::ptr::null_mut();
+    // SAFETY: source is borrowed; the new inheritable handle is independently owned.
+    unsafe {
+        check(DuplicateHandle(
+            GetCurrentProcess(),
+            handle.as_raw_handle(),
+            GetCurrentProcess(),
+            &mut duplicate,
+            0,
+            1,
+            DUPLICATE_SAME_ACCESS,
+        ))?;
+        Ok(OwnedHandle::from_raw_handle(duplicate))
+    }
+}
+
+/// One private container identity and its executable. The child retains both.
+#[derive(Debug)]
+pub struct AppContainer {
+    name: Vec<u16>,
+    sid: Box<[u32]>,
+    executable: tempfile::TempDir,
+}
+
+impl AppContainer {
+    pub fn new(executable: &Path) -> io::Result<Self> {
+        let name = wide(std::ffi::OsStr::new(&format!(
+            "cabassou.{}",
+            uuid::Uuid::new_v4()
+        )));
+        let directory = tempfile::tempdir()?;
+        let mut sid = std::ptr::null_mut();
+        // SAFETY: terminated UTF-16 strings and a valid output pointer. A new,
+        // unguessable identity is never shared with another worker.
+        #[allow(unsafe_code)]
+        let result = unsafe {
+            CreateAppContainerProfile(
+                name.as_ptr(),
+                name.as_ptr(),
+                name.as_ptr(),
+                std::ptr::null(),
+                0,
+                &mut sid,
+            )
+        };
+        if result < 0 {
+            return Err(io::Error::other(format!(
+                "create worker AppContainer: {result:#x}"
+            )));
+        }
+        // Copy the SID into an aligned, owning Rust buffer. SID data is immutable
+        // and has no thread affinity; the process owner remains naturally Send.
+        #[allow(unsafe_code)]
+        let owner = unsafe {
+            let len = GetLengthSid(sid);
+            let mut owner = Self {
+                name,
+                sid: vec![0u32; (len as usize).div_ceil(size_of::<u32>())].into_boxed_slice(),
+                executable: directory,
+            };
+            let copied = check(CopySid(len, owner.sid.as_mut_ptr().cast(), sid));
+            FreeSid(sid);
+            copied?;
+            owner
+        };
+        owner.grant(
+            owner.executable.path(),
+            FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+        )?;
+        let worker_exe = owner.executable.path().join("device.exe");
+        std::fs::copy(executable, &worker_exe)?;
+        owner.grant(&worker_exe, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)?;
+        Ok(owner)
+    }
+
+    fn grant(&self, target: &Path, permissions: u32) -> io::Result<()> {
+        // Give this container only read/execute on its private copy. Do not
+        // change ACLs on the user's installed executable or project checkout.
+        let mut path = wide(target.as_os_str());
+        #[allow(unsafe_code)]
+        unsafe {
+            let mut descriptor = std::ptr::null_mut();
+            let mut old_acl = std::ptr::null_mut();
+            let status = GetNamedSecurityInfoW(
+                path.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut old_acl,
+                std::ptr::null_mut(),
+                &mut descriptor,
+            );
+            if status != ERROR_SUCCESS {
+                return Err(io::Error::from_raw_os_error(status as i32));
+            }
+            let access = EXPLICIT_ACCESS_W {
+                grfAccessPermissions: permissions,
+                grfAccessMode: GRANT_ACCESS,
+                grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+                Trustee: TRUSTEE_W {
+                    pMultipleTrustee: std::ptr::null_mut(),
+                    MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                    TrusteeForm: TRUSTEE_IS_SID,
+                    TrusteeType: TRUSTEE_IS_UNKNOWN,
+                    ptstrName: self.sid.as_ptr().cast_mut().cast(),
+                },
+            };
+            let mut acl = std::ptr::null_mut();
+            let mut status = SetEntriesInAclW(1, &access, old_acl, &mut acl);
+            if status == ERROR_SUCCESS {
+                status = SetNamedSecurityInfoW(
+                    path.as_mut_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    acl,
+                    std::ptr::null(),
+                );
+            }
+            if !acl.is_null() {
+                LocalFree(acl.cast());
+            }
+            LocalFree(descriptor.cast());
+            if status != ERROR_SUCCESS {
+                return Err(io::Error::from_raw_os_error(status as i32));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for AppContainer {
+    fn drop(&mut self) {
+        #[allow(unsafe_code)]
+        unsafe {
+            DeleteAppContainerProfile(self.name.as_ptr());
+        }
+    }
+}
+
+/// One contained process. Dropping the owner kills and waits for its child.
+#[derive(Debug)]
+pub struct Child {
+    process: OwnedHandle,
+    _job: OwnedHandle,
+    _container: AppContainer,
+}
+impl Child {
+    pub fn wait(&self, timeout: std::time::Duration) -> io::Result<ExitStatus> {
+        let timeout = u32::try_from(timeout.as_millis()).unwrap_or(INFINITE - 1);
+        // SAFETY: this owner retains the process throughout the wait and query.
+        unsafe {
+            match WaitForSingleObject(self.process.as_raw_handle(), timeout) {
+                WAIT_OBJECT_0 => {
+                    let mut code = 0;
+                    check(GetExitCodeProcess(self.process.as_raw_handle(), &mut code))?;
+                    Ok(ExitStatus::from_raw(code))
+                }
+                WAIT_TIMEOUT => Err(io::ErrorKind::TimedOut.into()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+    }
+}
+impl Drop for Child {
+    fn drop(&mut self) {
+        // SAFETY: the handles name this owned child, not a reusable PID.
+        unsafe {
+            if WaitForSingleObject(self.process.as_raw_handle(), 0) != WAIT_OBJECT_0 {
+                TerminateProcess(self.process.as_raw_handle(), 1);
+                WaitForSingleObject(self.process.as_raw_handle(), INFINITE);
+            }
+        }
+    }
+}
+
+struct Attributes<'a> {
+    storage: Vec<usize>,
+    _values: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> Attributes<'a> {
+    fn new(count: u32) -> io::Result<Self> {
+        let mut bytes = 0;
+        // SAFETY: first call queries storage size; the second initializes the
+        // aligned, owned allocation. Delete is only called after initialization.
+        unsafe {
+            InitializeProcThreadAttributeList(std::ptr::null_mut(), count, 0, &mut bytes);
+            if bytes == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+            check(InitializeProcThreadAttributeList(
+                storage.as_mut_ptr().cast(),
+                count,
+                0,
+                &mut bytes,
+            ))?;
+            Ok(Self {
+                storage,
+                _values: std::marker::PhantomData,
+            })
+        }
+    }
+    fn insert<T: ?Sized>(&mut self, key: u32, value: &'a T) -> io::Result<()> {
+        // SAFETY: values remain borrowed until this list is dropped. The keys
+        // and corresponding native layouts are selected only inside this module.
+        unsafe {
+            check(UpdateProcThreadAttribute(
+                self.storage.as_mut_ptr().cast(),
+                0,
+                key as usize,
+                std::ptr::from_ref(value).cast::<c_void>(),
+                size_of_val(value),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            ))
+        }
+    }
+}
+impl Drop for Attributes<'_> {
+    fn drop(&mut self) {
+        // SAFETY: initialized attribute storage is still owned here.
+        unsafe {
+            DeleteProcThreadAttributeList(self.storage.as_mut_ptr().cast());
+        }
+    }
+}
+
+fn command_line(arguments: &[OsString]) -> io::Result<Vec<u16>> {
+    // Quote every argument using the Windows CRT backslash/quote rules.
+    let mut command: Vec<u16> = "device.exe".encode_utf16().collect();
+    for argument in arguments {
+        command.extend([b' ' as u16, b'"' as u16]);
+        let mut slashes = 0;
+        for ch in argument.encode_wide() {
+            if ch == 0 {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            if ch == b'\\' as u16 {
+                slashes += 1;
+                continue;
+            }
+            command.extend(std::iter::repeat_n(
+                b'\\' as u16,
+                if ch == b'"' as u16 {
+                    2 * slashes + 1
+                } else {
+                    slashes
+                },
+            ));
+            slashes = 0;
+            command.push(ch);
+        }
+        command.extend(std::iter::repeat_n(b'\\' as u16, 2 * slashes));
+        command.push(b'"' as u16);
+    }
+    command.push(0);
+    Ok(command)
+}
+
+impl AppContainer {
+    /// Start the private executable with only the listed inherited handles.
+    /// `stdio` is stdin/stdout/stderr; other resources are adopted once through
+    /// [`inherited_resources`] by the executable's early entry point.
+    pub fn spawn(
+        self,
+        arguments: &[OsString],
+        stdio: [BorrowedHandle<'_>; 3],
+        resources: &[BorrowedHandle<'_>],
+        network: super::Network,
+    ) -> io::Result<Child> {
+        let inherited = stdio
+            .into_iter()
+            .chain(resources.iter().copied())
+            .map(duplicate)
+            .collect::<io::Result<Vec<_>>>()?;
+        let handles: Vec<_> = inherited.iter().map(AsRawHandle::as_raw_handle).collect();
+        let mut capability_sids = [[0u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(4)]; 2];
+        let mut granted = Vec::new();
+        if matches!(network, super::Network::Ip) {
+            for (kind, sid) in [
+                WinCapabilityInternetClientServerSid,
+                WinCapabilityPrivateNetworkClientServerSid,
+            ]
+            .into_iter()
+            .zip(&mut capability_sids)
+            {
+                let mut bytes = size_of_val(sid) as u32;
+                // SAFETY: aligned buffers remain live through process creation.
+                unsafe {
+                    check(CreateWellKnownSid(
+                        kind,
+                        std::ptr::null_mut(),
+                        sid.as_mut_ptr().cast(),
+                        &mut bytes,
+                    ))?;
+                }
+                granted.push(SID_AND_ATTRIBUTES {
+                    Sid: sid.as_mut_ptr().cast(),
+                    Attributes: SE_GROUP_ENABLED as u32,
+                });
+            }
+        }
+        let capabilities = SECURITY_CAPABILITIES {
+            AppContainerSid: self.sid.as_ptr().cast_mut().cast(),
+            Capabilities: granted.as_mut_ptr(),
+            CapabilityCount: granted.len() as u32,
+            Reserved: 0,
+        };
+        // SAFETY: newly created job handle is uniquely owned; limits apply at
+        // process creation so no child code can run before assignment.
+        let job = unsafe {
+            let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = OwnedHandle::from_raw_handle(raw);
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            limits.BasicLimitInformation.ActiveProcessLimit = 1;
+            check(SetInformationJobObject(
+                raw,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            ))?;
+            job
+        };
+        let jobs = [job.as_raw_handle()];
+        let child_policy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+        let mitigations: u64 = u64::from(
+            PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE
+                | PROCESS_CREATION_MITIGATION_POLICY_SEHOP_ENABLE,
+        ) | (1 << 12)
+            | (1 << 32);
+        let mut attributes = Attributes::new(5)?;
+        attributes.insert(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
+        attributes.insert(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles[..])?;
+        attributes.insert(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+        attributes.insert(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &child_policy)?;
+        attributes.insert(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigations)?;
+        let executable = wide(self.executable.path().join("device.exe").as_os_str());
+        let directory = wide(self.executable.path().as_os_str());
+        let mut command = command_line(arguments)?;
+        let mut environment = Vec::new();
+        for key in [
+            "LOCALAPPDATA",
+            "SystemDrive",
+            "SystemRoot",
+            "TEMP",
+            "TMP",
+            "RUST_LOG",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                let mut entry = OsString::from(format!("{key}="));
+                entry.push(value);
+                environment.extend(wide(&entry));
+            }
+        }
+        let values = handles[3..]
+            .iter()
+            .map(|handle| (*handle as usize).to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        environment.extend(wide(OsStr::new(&format!(
+            "CABASSOU_INHERITED_HANDLES={values}"
+        ))));
+        environment.push(0);
+        // SAFETY: all native structures, strings, handles, and attribute values
+        // remain owned throughout CreateProcess. Successful outputs are adopted.
+        let process = unsafe {
+            let mut startup = STARTUPINFOEXW::default();
+            startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+            startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            startup.StartupInfo.hStdInput = handles[0];
+            startup.StartupInfo.hStdOutput = handles[1];
+            startup.StartupInfo.hStdError = handles[2];
+            startup.lpAttributeList = attributes.storage.as_mut_ptr().cast();
+            let mut information = PROCESS_INFORMATION::default();
+            check(CreateProcessW(
+                executable.as_ptr(),
+                command.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS,
+                environment.as_ptr().cast(),
+                directory.as_ptr(),
+                &startup.StartupInfo,
+                &mut information,
+            ))?;
+            drop(OwnedHandle::from_raw_handle(information.hThread));
+            OwnedHandle::from_raw_handle(information.hProcess)
+        };
+        Ok(Child {
+            process,
+            _job: job,
+            _container: self,
+        })
+    }
+}
+
+/// Adopt resources installed by [`AppContainer::spawn`], once per process.
+/// Returns `None` in the ordinary, unsandboxed entry point.
+///
+/// # Safety
+/// Call only at a dedicated executable's early entry, before any other code
+/// adopts or closes these handles. The launcher must control the environment
+/// and supplied handle list; merely checking a numeric handle is insufficient.
+pub unsafe fn inherited_resources() -> io::Result<Option<Vec<OwnedHandle>>> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ADOPTED: AtomicBool = AtomicBool::new(false);
+    let Some(value) = std::env::var_os("CABASSOU_INHERITED_HANDLES") else {
+        return Ok(None);
+    };
+    if ADOPTED.swap(true, Ordering::AcqRel) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    let value = value.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    let values = if value.is_empty() {
+        Vec::new()
+    } else {
+        value
+            .split(',')
+            .map(|item| item.parse::<usize>().map_err(io::Error::other))
+            .collect::<io::Result<Vec<_>>>()?
+    };
+    let mut unique = std::collections::HashSet::new();
+    // SAFETY: only borrowing self's pseudo handle and adopting a newly opened token.
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        check(OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY,
+            &mut token,
+        ))?;
+        let token = OwnedHandle::from_raw_handle(token);
+        let (mut contained, mut bytes) = (0u32, 0u32);
+        check(GetTokenInformation(
+            token.as_raw_handle(),
+            TokenIsAppContainer,
+            (&raw mut contained).cast(),
+            size_of_val(&contained) as u32,
+            &mut bytes,
+        ))?;
+        if contained == 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        for value in &values {
+            if *value == 0 || *value == usize::MAX || !unique.insert(*value) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let mut flags = 0;
+            check(GetHandleInformation(*value as *mut c_void, &mut flags))?;
+            if flags & HANDLE_FLAG_INHERIT == 0 {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+        }
+        // SAFETY: the caller supplies the ownership guarantee documented above.
+        Ok(Some(
+            values
+                .into_iter()
+                .map(|value| OwnedHandle::from_raw_handle(value as *mut c_void))
+                .collect(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs::File, io::Read, os::windows::io::AsHandle, time::Duration};
+
+    #[test]
+    fn directory_child() {
+        // SAFETY: this exact test is the dedicated child entry point. No other
+        // fixture accesses or owns the inherited resources.
+        let Some(mut resources) = (unsafe { inherited_resources() }).unwrap() else {
+            return;
+        };
+        assert_eq!(resources.len(), 2);
+        let mut opened = File::from(resources.pop().unwrap());
+        let root = cap_std::fs::Dir::from_std_file(File::from(resources.pop().unwrap()));
+        let mut input = String::new();
+        std::io::stdin().read_to_string(&mut input).unwrap();
+        let config: serde_json::Value = serde_json::from_str(&input).unwrap();
+        let granted = config["granted"].as_bool().unwrap();
+        let outside = config["outside"].as_str().unwrap();
+        let mut contents = String::new();
+        opened.read_to_string(&mut contents).unwrap();
+        assert_eq!(contents, "retained file");
+        assert_eq!(
+            root.read_to_string("payload").is_ok(),
+            granted,
+            "relative file open"
+        );
+        assert_eq!(
+            root.write("created", b"new file").is_ok(),
+            granted,
+            "relative file creation"
+        );
+        assert_eq!(
+            File::open(outside).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        eprintln!(
+            "AppContainer directory probe: grant={granted}, inherited file usable, outside refused"
+        );
+    }
+
+    #[test]
+    fn inherited_directory_requires_explicit_descendant_access() {
+        let temp = tempfile::tempdir().unwrap();
+        let root_path = temp.path().join("share");
+        std::fs::create_dir(&root_path).unwrap();
+        std::fs::write(root_path.join("payload"), b"retained file").unwrap();
+        let outside = temp.path().join("outside");
+        std::fs::write(&outside, b"outside").unwrap();
+        for granted in [false, true] {
+            let container = AppContainer::new(&std::env::current_exe().unwrap()).unwrap();
+            if granted {
+                container
+                    .grant(
+                        &root_path,
+                        FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE,
+                    )
+                    .unwrap();
+            }
+            let root = cap_std::fs::Dir::open_ambient_dir(&root_path, cap_std::ambient_authority())
+                .unwrap();
+            let opened = File::open(root_path.join("payload")).unwrap();
+            let mut config = tempfile::tempfile().unwrap();
+            serde_json::to_writer(
+                &mut config,
+                &serde_json::json!({"granted":granted,"outside":outside}),
+            )
+            .unwrap();
+            std::io::Seek::rewind(&mut config).unwrap();
+            let stderr = std::io::stderr();
+            let child = container
+                .spawn(
+                    &[
+                        "windows::tests::directory_child".into(),
+                        "--exact".into(),
+                        "--nocapture".into(),
+                    ],
+                    [config.as_handle(), stderr.as_handle(), stderr.as_handle()],
+                    &[root.as_handle(), opened.as_handle()],
+                    super::super::Network::None,
+                )
+                .unwrap();
+            assert!(
+                child.wait(Duration::from_secs(15)).unwrap().success(),
+                "grant={granted}"
+            );
+        }
+    }
+}

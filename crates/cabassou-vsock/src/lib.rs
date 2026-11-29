@@ -466,7 +466,8 @@ mod tests {
         let listener = UnixListener::bind(root.path().join("5678.sock")).unwrap();
         let path = root.path().to_owned();
         let mut device = VirtioVsock::new(3, move |port| {
-            let stream = std::os::unix::net::UnixStream::connect(path.join(format!("{port}.sock")))?;
+            let stream =
+                std::os::unix::net::UnixStream::connect(path.join(format!("{port}.sock")))?;
             stream.set_read_timeout(Some(Duration::from_millis(25)))?;
             stream.set_write_timeout(Some(Duration::from_secs(1)))?;
             Ok(stream)
