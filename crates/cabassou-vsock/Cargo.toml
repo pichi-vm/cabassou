@@ -20,7 +20,7 @@ required-features = ["binary"]
 [dependencies]
 argh = { workspace = true, optional = true }
 env_logger = { workspace = true, optional = true }
-cabassou-protocol = { workspace = true, optional = true }
+cabassou-protocol = { workspace = true, optional = true, features = ["standalone"] }
 cabassou-sandbox = { workspace = true, optional = true }
 cabassou-virtio = { workspace = true }
 log = { workspace = true }
