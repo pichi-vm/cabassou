@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! Linux macvtap backend.
 //!
 //! macvtap is Linux-specific: it stacks a virtual L2 endpoint directly on a

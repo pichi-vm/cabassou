@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! A [`smoltcp::phy::Device`] adapter over two in-memory frame queues.
 //!
 //! The user-mode stack owns one of these. Its two queues are the seam between

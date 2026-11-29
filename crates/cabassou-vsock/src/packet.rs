@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! Virtio-vsock 44-byte packet header codec.
 //!
 //! This module is pure: it only encodes/decodes the fixed header and carries

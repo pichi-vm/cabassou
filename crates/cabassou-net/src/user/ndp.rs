@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! IPv6 Router Advertisement for zero-config guest networking.
 //!
 //! smoltcp answers Neighbor Solicitation for its own addresses automatically,

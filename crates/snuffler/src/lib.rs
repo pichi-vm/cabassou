@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! Wire schema shared between the guest-side e2e fixture and the host-side
 //! test harness. The fixture observes the system it boots into (mounts
 //! /proc + /sys, walks /sys/{block,bus/pci,class/net} and /proc) and emits

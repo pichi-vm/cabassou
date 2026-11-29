@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! Virtio-net backend implementing [`Backend`].
 //!
 //! The caller supplies a [`NetBackend`] and typed configuration. Activation

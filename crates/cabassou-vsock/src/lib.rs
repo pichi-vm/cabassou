@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! virtio-vsock device implementing [`Backend`].
 //!
 //! The connection state machine, packet codec and socket I/O are independent

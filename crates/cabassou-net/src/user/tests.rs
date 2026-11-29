@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! Layer-1 datapath harness: the user-mode backend exercised end to end with a
 //! **second smoltcp stack standing in for the guest**, and ordinary in-process
 //! `std::net` servers standing in for the outside world. No VM, no privilege,

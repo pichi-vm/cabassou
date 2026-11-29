@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! Byte-stream backend; the executable supplies the port connector.
 use std::collections::HashMap;
 use std::io::{Read, Write};

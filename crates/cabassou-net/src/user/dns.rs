@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! A minimal DNS responder for the gateway's DNS alias ([`DNS_IP`]).
 //!
 //! smoltcp's DNS socket is a *client* resolver, so it can't answer the guest's

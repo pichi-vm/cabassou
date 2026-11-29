@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! A minimal DHCPv4 server for the gateway, handing the guest its one static
 //! lease so a stock guest image that expects DHCP "just works" without kernel
 //! `ip=` configuration.

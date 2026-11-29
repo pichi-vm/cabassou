@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! macOS bridge backend over Apple's `vmnet` framework in **bridged** mode.
 //!
 //! `vmnet` exposes a host networking endpoint; in `VMNET_BRIDGED_MODE` it bridges

@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! The user-mode stack thread: the single owner of the smoltcp [`Interface`],
 //! the [`SocketSet`], the [`ProxyDevice`] queues, the mio [`Poll`], and every
 //! per-flow host socket. Nothing else touches these, so no locking is needed

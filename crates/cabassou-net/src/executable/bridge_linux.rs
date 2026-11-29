@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! Linux bridge backend: create a tap and enslave it to an existing bridge.
 //!
 //! The executable creates a fresh `IFF_TAP | IFF_NO_PI` interface (kernel-assigned name),

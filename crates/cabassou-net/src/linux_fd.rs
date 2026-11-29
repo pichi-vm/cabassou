@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! Shared frame I/O over a Linux character-device fd (the TAP `/dev/net/tun`
 //! handle and a macvtap `/dev/tapN` handle behave identically: raw Ethernet
 //! frames, one per `read`/`write`). Acquisition and interface configuration

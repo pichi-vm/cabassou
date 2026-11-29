@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! The host-side network backend contract for virtio-net.
 //!
 //! [`VirtioNet`](crate::VirtioNet) is transport- and host-agnostic: it moves

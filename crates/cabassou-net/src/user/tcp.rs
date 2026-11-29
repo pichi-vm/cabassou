@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! One proxied TCP flow: a smoltcp TCP socket (the guest-facing half) bridged
 //! to a [`mio::net::TcpStream`] (the host-facing half).
 //!

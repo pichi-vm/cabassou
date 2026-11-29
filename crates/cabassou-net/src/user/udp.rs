@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! One proxied UDP destination: a single smoltcp UDP socket (bound to the
 //! guest's intended `(dst_ip, dst_port)`) bridged to **one host socket per
 //! distinct guest source endpoint**.

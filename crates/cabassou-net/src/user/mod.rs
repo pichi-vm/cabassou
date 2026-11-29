@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! User-mode networking backend: a no-privilege, cross-platform NAT.
 //!
 //! The guest sits on a private `/24` and the backend acts as a

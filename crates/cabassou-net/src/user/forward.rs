@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SPDX-License-Identifier: Apache-2.0
-
 //! Inbound port forwarding: host listeners that originate guest connections.
 //!
 //! The guest has no routable address, so the only way traffic initiates from
