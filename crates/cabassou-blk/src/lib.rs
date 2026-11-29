@@ -58,7 +58,7 @@ pub const VIRTIO_ID_BLOCK: u32 = 2;
 const SECTOR_SIZE: u64 = 512;
 
 /// Request queue max size (negotiated down by the guest).
-const QUEUE_MAX: u16 = 256;
+const QUEUE_MAX: u16 = 1024;
 const QUEUE_SIZES: [u16; 1] = [QUEUE_MAX];
 
 // --- Block feature bits (virtio 1.1 §5.2.3) --------------------------------

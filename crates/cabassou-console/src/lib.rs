@@ -62,8 +62,8 @@ pub const VIRTIO_ID_CONSOLE: u32 = 3;
 /// more than one port (virtio 1.x §5.3.3).
 const VIRTIO_CONSOLE_F_MULTIPORT: u64 = 1 << 1;
 
-/// Queue sizes (per spec a power of two; 64 is the typical hvc0 size).
-pub const QUEUE_MAX: u16 = 64;
+/// Maximum split-ring size, including QEMU's virtio-MMIO queue limit.
+pub const QUEUE_MAX: u16 = 1024;
 const QUEUE_SIZES: [u16; 2] = [QUEUE_MAX, QUEUE_MAX];
 
 /// Queue index of the control receiveq (device → guest) under MULTIPORT.

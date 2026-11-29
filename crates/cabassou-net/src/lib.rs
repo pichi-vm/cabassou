@@ -83,8 +83,8 @@ const NET_HDR_LEN: usize = 12;
 /// Byte offset of the `num_buffers` field within `virtio_net_hdr_v1`.
 const NET_HDR_NUM_BUFFERS_OFF: usize = 10;
 
-/// Per-queue max size (power of two). 256 is the standard virtio-net size.
-const QUEUE_MAX: u16 = 256;
+/// Maximum split-ring size, including QEMU's virtio-MMIO queue limit.
+const QUEUE_MAX: u16 = 1024;
 const QUEUE_SIZES: [u16; 2] = [QUEUE_MAX, QUEUE_MAX];
 
 /// Bound receive work between completion signals and host drain checkpoints.

@@ -46,7 +46,7 @@ const TAG_LEN: usize = 36;
 
 /// One hiprio queue + one request queue.
 const NUM_QUEUES: usize = 2;
-const QUEUE_MAX: u16 = 128;
+const QUEUE_MAX: u16 = 1024;
 const QUEUE_SIZES: [u16; NUM_QUEUES] = [QUEUE_MAX; NUM_QUEUES];
 
 /// Cap the gathered request bytes per descriptor chain. Read-only requests are

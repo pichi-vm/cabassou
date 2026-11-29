@@ -40,8 +40,8 @@ const VIRTIO_F_VERSION_1: u64 = 1 << 32;
 /// Virtio device-type id for a socket device (virtio 1.x §5.10).
 pub const VIRTIO_ID_VSOCK: u32 = 19;
 
-/// Per-queue max size (power of two). 128 is the standard virtio-vsock size.
-const QUEUE_MAX: u16 = 128;
+/// Maximum split-ring size, including QEMU's virtio-MMIO queue limit.
+const QUEUE_MAX: u16 = 1024;
 const QUEUE_SIZES: [u16; 3] = [QUEUE_MAX, QUEUE_MAX, QUEUE_MAX];
 
 /// How often the RX worker re-polls for host → guest data when idle.
