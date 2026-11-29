@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import socket
 import struct
+import sys
 import subprocess
 import tempfile
 import threading
@@ -209,7 +210,7 @@ def session(binary_dir, transport, kind, arguments, qemu_device):
                     qemu_device = qemu_device.replace("-pci", "-device").replace(",disable-legacy=on", "")
                     qemu_device = qemu_device.replace("vhost-user-blk-device", "vhost-user-blk").replace("vhost-user-test-device-device", "vhost-user-test-device")
                 device_args = (["-netdev", "vhost-user,id=net,chardev=vu,vhostforce=on",
-                                "-device", qemu_device + ",netdev=net" + address] if kind == "net"
+                                "-device", qemu_device + ",netdev=net" + address] if kind == "net" and "test-device" not in qemu_device
                                else ["-device", qemu_device + ",chardev=vu" + address])
                 machine = ([shutil.which("qemu-system-x86_64"), "-machine", "q35,accel=tcg,memory-backend=mem"]
                            if transport == "pci" else
@@ -292,6 +293,8 @@ def filesystem(binary_dir, transport):
 def network(binary_dir, transport):
     mac = bytes.fromhex("020000000001")
     device = "virtio-net-pci,disable-legacy=on,mac=02:00:00:00:00:01"
+    if sys.platform == "darwin":
+        device = "vhost-user-test-device-pci,virtio-id=1,num_vqs=2,config_size=12"
     with session(binary_dir, transport, "net", ["--mac", "02:00:00:00:00:01"], device) as guest:
         guest.start(2)
         guest.submit(0, [(0x6000, bytes(2048), True)], wait=False)

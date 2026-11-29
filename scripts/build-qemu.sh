@@ -9,8 +9,12 @@ if [ ! -x "$qemu_root/build/qemu-system-aarch64" ]; then
     tar -xJf "$qemu_root/source.tar.xz" --strip-components=1 -C "$qemu_root"
     mkdir -p "$qemu_root/build"
     cd "$qemu_root/build"
+    qemu_net=--enable-vhost-net
+    # QEMU 10.2's accelerated net wrapper includes Linux ioctl headers even
+    # for vhost-user. Other frontends and its generic test frontend are portable.
+    if [ "$(uname -s)" = Darwin ]; then qemu_net=--disable-vhost-net; fi
     ../configure --target-list=x86_64-softmmu,aarch64-softmmu \
-        --without-default-features --enable-tcg --enable-vhost-user --enable-vhost-net \
+        --without-default-features --enable-tcg --enable-vhost-user "$qemu_net" \
         --disable-werror --disable-docs --disable-tools --disable-guest-agent
     ninja -j 4 qemu-system-x86_64 qemu-system-aarch64
 fi

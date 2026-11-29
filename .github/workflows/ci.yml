@@ -38,7 +38,7 @@ jobs:
         id: qemu
         with:
           path: ~/.cache/cabassou-qemu
-          key: qemu-10.2.2-vhost-user-1-${{ runner.os }}-${{ runner.arch }}
+          key: qemu-10.2.2-vhost-user-2-${{ runner.os }}-${{ runner.arch }}
       - name: Build QEMU with its standard vhost-user frontends
         if: runner.os != 'Windows'
         run: bash scripts/build-qemu.sh "$HOME/.cache/cabassou-qemu"
