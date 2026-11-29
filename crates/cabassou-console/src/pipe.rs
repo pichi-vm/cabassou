@@ -54,7 +54,7 @@ impl PipeEnd {
         file: std::fs::File,
     ) -> std::io::Result<Self> {
         let mut pipe = Self::from_file(port, direction, file);
-        pipe.inner.nonblocking()?;
+        pipe.inner.nonblocking(direction)?;
         Ok(pipe)
     }
 
@@ -115,7 +115,7 @@ mod imp {
             self.fd.into()
         }
 
-        pub(super) fn nonblocking(&mut self) -> io::Result<()> {
+        pub(super) fn nonblocking(&mut self, _direction: super::Direction) -> io::Result<()> {
             let flags = OFlag::from_bits_truncate(fcntl(&self.fd, FcntlArg::F_GETFL)?);
             fcntl(&self.fd, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
             Ok(())
@@ -183,7 +183,22 @@ mod imp {
             self.handle.into()
         }
 
-        pub(super) fn nonblocking(&mut self) -> io::Result<()> {
+        pub(super) fn nonblocking(&mut self, direction: super::Direction) -> io::Result<()> {
+            use std::os::windows::io::AsHandle;
+            use winx::file::{FileModeInformation as Mode, query_mode_information};
+            if !query_mode_information(self.handle.as_handle())?
+                .intersects(Mode::FILE_SYNCHRONOUS_IO_ALERT | Mode::FILE_SYNCHRONOUS_IO_NONALERT)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "console pipe must be synchronous",
+                ));
+            }
+            if matches!(direction, super::Direction::Rx) {
+                // Read-only inherited handles lack FILE_WRITE_ATTRIBUTES.
+                // The receive worker peeks before reading available bytes.
+                return Ok(());
+            }
             let mode = PIPE_NOWAIT;
             // SAFETY: the owned pipe remains live and mode is a valid input.
             #[allow(unsafe_code)]
@@ -295,6 +310,26 @@ mod imp {
             }
             Ok(super::Transfer::Moved(written as usize))
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::{fs::File, io::Write, os::windows::io::OwnedHandle};
+
+    #[test]
+    fn read_only_inherited_pipe_can_be_polled() -> std::io::Result<()> {
+        let (read, mut write) = std::io::pipe()?;
+        let rx = PipeEnd::nonblocking("stdin", Direction::Rx, File::from(OwnedHandle::from(read)))?;
+        let mut bytes = [0; 4];
+        assert_eq!(rx.read(&mut bytes)?, Transfer::WouldBlock);
+        write.write_all(b"test")?;
+        assert_eq!(rx.read(&mut bytes)?, Transfer::Moved(4));
+        assert_eq!(&bytes, b"test");
+        drop(write);
+        assert_eq!(rx.read(&mut bytes)?, Transfer::Closed);
+        Ok(())
     }
 }
 
