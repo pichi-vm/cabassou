@@ -689,20 +689,20 @@ mod tests {
         let moved = temp.path().join("moved");
         std::fs::create_dir(&original).unwrap();
         std::fs::write(original.join("payload"), b"data").unwrap();
-        let root = cap_std::fs::Dir::open_ambient_dir(&original, cap_std::ambient_authority())
-            .unwrap()
-            .into_std_file();
-        let payload = File::open(original.join("payload")).unwrap();
         let mut container = AppContainer::new(&std::env::current_exe().unwrap()).unwrap();
         let sid = container.sid.clone();
         container.allow_directory(&original, true).unwrap();
+        let root = container.grants.last().unwrap().try_clone().unwrap();
         assert!(has_sid(&root, &sid));
-        assert!(has_sid(&payload, &sid));
+        assert!(has_sid(
+            &File::open(original.join("payload")).unwrap(),
+            &sid
+        ));
         std::fs::rename(&original, &moved).unwrap();
         std::fs::create_dir(&original).unwrap();
         drop(container);
         assert!(!has_sid(&root, &sid));
-        assert!(!has_sid(&payload, &sid));
+        assert!(!has_sid(&File::open(moved.join("payload")).unwrap(), &sid));
         assert_eq!(std::fs::read(moved.join("payload")).unwrap(), b"data");
     }
 
