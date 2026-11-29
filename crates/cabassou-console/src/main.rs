@@ -12,6 +12,9 @@ mod resize;
 #[cfg(unix)]
 #[path = "executable/terminal_unix.rs"]
 mod terminal;
+#[cfg(windows)]
+#[path = "executable/terminal_windows.rs"]
+mod terminal;
 
 #[derive(FromArgs)]
 /// Standalone virtio-console vhost-user backend.
@@ -37,7 +40,6 @@ fn main() -> io::Result<()> {
     env_logger::init();
     let args: Args = argh::from_env();
     let endpoint = args.socket.clone();
-    #[cfg(unix)]
     let mut terminal = None;
     // SAFETY: this is the dedicated entry point. The local frontend owns
     // stable shared RAM and accepts the vhost-user aliasing contract.
@@ -53,6 +55,12 @@ fn main() -> io::Result<()> {
                     {
                         terminal = terminal::Terminal::acquire(&file)?;
                     }
+                    #[cfg(windows)]
+                    let file = {
+                        let (file, guard) = terminal::Terminal::acquire(file)?;
+                        terminal = guard;
+                        file
+                    };
                     files.push(file);
                 }
                 files.push(host_io::output(&args.output)?);
