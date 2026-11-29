@@ -714,4 +714,70 @@ mod tests {
         assert!(!has_sid(&File::open(moved.join("payload")).unwrap(), &sid));
         assert_eq!(std::fs::read(moved.join("payload")).unwrap(), b"data");
     }
+    #[test]
+    fn network_child() {
+        let Some(resources) = (unsafe { inherited_resources() }).unwrap() else {
+            return;
+        };
+        assert!(resources.is_empty());
+        let address: std::net::SocketAddr = serde_json::from_reader(std::io::stdin()).unwrap();
+        let mut stream =
+            std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        std::io::Write::write_all(&mut stream, b"network").unwrap();
+        let mut response = [0; 7];
+        stream.read_exact(&mut response).unwrap();
+        assert_eq!(&response, b"network");
+    }
+
+    #[test]
+    fn network_policy_reaches_host_loopback() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut config = tempfile::tempfile().unwrap();
+        serde_json::to_writer(&mut config, &listener.local_addr().unwrap()).unwrap();
+        std::io::Seek::rewind(&mut config).unwrap();
+        let container = AppContainer::new(&std::env::current_exe().unwrap()).unwrap();
+        let stderr = std::io::stderr();
+        let child = container
+            .spawn(
+                &[
+                    "windows::tests::network_child".into(),
+                    "--exact".into(),
+                    "--nocapture".into(),
+                ],
+                [config.as_handle(), stderr.as_handle(), stderr.as_handle()],
+                &[],
+                super::super::Network::Ip,
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut accepted = false;
+        while std::time::Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let mut bytes = [0; 7];
+                    stream.read_exact(&mut bytes).unwrap();
+                    std::io::Write::write_all(&mut stream, &bytes).unwrap();
+                    accepted = true;
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => panic!("host accept: {error}"),
+            }
+            if child.wait(Duration::from_millis(10)).is_ok() {
+                break;
+            }
+        }
+        let status = child.wait(Duration::from_secs(3)).unwrap();
+        assert!(
+            accepted && status.success(),
+            "contained network did not reach host loopback: {status}"
+        );
+    }
 }
