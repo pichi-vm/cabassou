@@ -33,7 +33,7 @@ pub(super) fn acquire(path: &Path) -> io::Result<File> {
         System::Pipes::{CreateNamedPipeW, PIPE_NOWAIT, PIPE_REJECT_REMOTE_CLIENTS},
     };
     let name = U16CString::from_os_str(path).map_err(io::Error::other)?;
-    let user = win_custody::security::current_user_sid_string()?;
+    let user = win_custody::current_user_sid_string()?;
     let sddl = U16CString::from_str(format!("D:P(A;;GA;;;{user})")).map_err(io::Error::other)?;
     let descriptor = SecurityDescriptor::deserialize(&sddl)?;
     let attributes = SECURITY_ATTRIBUTES {
