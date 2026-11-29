@@ -327,13 +327,30 @@ impl<B: DeviceBackend> Backend<B> {
             RESET_OWNER => {}
             SET_FEATURES => {
                 let features = wire::take_u64(&mut data)?;
+                log::trace!("set features={features:#x}");
                 require(
                     self.owner
-                        && !self.device.active()
                         && features & !(self.device.features() | wire::PROTOCOL_FEATURES) == 0,
                 )?;
+                if self.device.active() && features != self.features {
+                    // Linux can renegotiate after QEMU stops every ring. Join
+                    // the old workers before configuring their replacements;
+                    // retain the frontend's ring declarations and endpoints.
+                    require(self.rings.iter().all(|ring| !ring.control.started()))?;
+                    self.device.reset().map_err(io::Error::other)?;
+                    let drained = self.device.drained().map_err(io::Error::other)?;
+                    for ring in &mut self.rings {
+                        let enabled = ring.control.enabled();
+                        let (mut control, worker) = crate::ring::State::new(ring.max);
+                        control.enable(enabled, &drained)?;
+                        ring.control = control;
+                        ring.worker = Some(worker);
+                        ring.dirty = true;
+                    }
+                }
                 self.features = features;
                 if features & wire::PROTOCOL_FEATURES == 0 {
+                    self.pause()?;
                     for ring in &mut self.rings {
                         ring.control
                             .enable(true, &self.device.drained().map_err(io::Error::other)?)?;

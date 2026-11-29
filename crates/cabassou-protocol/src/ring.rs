@@ -44,6 +44,12 @@ impl State {
     pub(crate) fn started(&self) -> bool {
         matches!(self, Self::StartedDisabled(_) | Self::StartedEnabled(_))
     }
+    pub(crate) fn enabled(&self) -> bool {
+        matches!(
+            self,
+            Self::NewEnabled(_) | Self::StoppedEnabled(_) | Self::StartedEnabled(_)
+        )
+    }
     pub(crate) fn configure(&mut self, queue: QueueConfig) -> io::Result<()> {
         match self.take() {
             Self::NewDisabled(r) => {
