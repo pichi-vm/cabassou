@@ -251,6 +251,25 @@ impl VirtioRunToken {
             checkpoint();
         }
     }
+
+    /// Wait between requests, honoring pause and shutdown on both sides of
+    /// the wait. Returns `None` on cancellation, including when the frontend
+    /// closes its notification while the worker is stopping.
+    ///
+    /// The worker's owner must retain a shutdown wake for this kick.
+    pub fn wait_for_kick(&self, kick: &Kick) -> std::io::Result<Option<u64>> {
+        self.checkpoint();
+        if self.is_shutdown_requested() {
+            return Ok(None);
+        }
+        let result = kick.read();
+        self.checkpoint();
+        if self.is_shutdown_requested() {
+            Ok(None)
+        } else {
+            result.map(Some)
+        }
+    }
 }
 
 /// Host-side execution service for virtio device workers.
@@ -451,6 +470,57 @@ mod tests {
         let mut handle = handle;
         handle.shutdown();
         handle.join().expect("joined");
+    }
+
+    #[test]
+    fn kick_wait_distinguishes_cancellation_from_notification_failure() {
+        use std::{io, sync::atomic::AtomicUsize};
+
+        #[derive(Debug)]
+        struct Closed {
+            shutdown: Arc<AtomicBool>,
+            cancel_on_read: bool,
+            reads: AtomicUsize,
+        }
+        impl crate::shared::WriteNotification for Closed {
+            fn read(&self) -> io::Result<u64> {
+                self.reads.fetch_add(1, Ordering::Relaxed);
+                if self.cancel_on_read {
+                    self.shutdown.store(true, Ordering::Release);
+                }
+                Err(io::ErrorKind::UnexpectedEof.into())
+            }
+            fn write(&self, _: u64) -> io::Result<()> {
+                unreachable!()
+            }
+        }
+        for (cancel_at_checkpoint, cancel_on_read) in [(true, false), (false, true), (false, false)]
+        {
+            let shutdown = Arc::new(AtomicBool::new(false));
+            let observed = shutdown.clone();
+            let resumed = shutdown.clone();
+            let token = VirtioRunToken::from_fn(move || observed.load(Ordering::Acquire))
+                .with_checkpoint(move || {
+                    if cancel_at_checkpoint {
+                        resumed.store(true, Ordering::Release);
+                    }
+                });
+            let closed = Arc::new(Closed {
+                shutdown,
+                cancel_on_read,
+                reads: AtomicUsize::new(0),
+            });
+            let result = token.wait_for_kick(&Kick::from_notification(closed.clone()));
+            assert_eq!(
+                closed.reads.load(Ordering::Relaxed),
+                usize::from(!cancel_at_checkpoint)
+            );
+            if cancel_at_checkpoint || cancel_on_read {
+                assert_eq!(result.unwrap(), None);
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+            }
+        }
     }
 
     #[test]

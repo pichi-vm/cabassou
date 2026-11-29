@@ -409,16 +409,7 @@ fn request_worker(
     token: VirtioRunToken,
 ) -> std::io::Result<()> {
     let queue = Arc::new(Mutex::new(queue));
-    loop {
-        token.checkpoint();
-        if let Err(e) = kick.read() {
-            log::error!("virtio-blk: kick read error: {e}");
-            return Err(e);
-        }
-        token.checkpoint();
-        if token.is_shutdown_requested() {
-            return backing.flush();
-        }
+    while token.wait_for_kick(&kick)?.is_some() {
         drain_requests(
             &queue_memory,
             &buffer_memory,
@@ -430,6 +421,7 @@ fn request_worker(
             &token,
         );
     }
+    backing.flush()
 }
 
 /// One descriptor in a request chain: (guest address, byte length).
