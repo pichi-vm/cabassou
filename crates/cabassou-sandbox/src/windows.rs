@@ -827,6 +827,70 @@ mod tests {
         assert_eq!(std::fs::read(moved.join("payload")).unwrap(), b"data");
     }
     #[test]
+    fn external_child() {
+        let Some(resources) = (unsafe { inherited_resources() }).unwrap() else {
+            return;
+        };
+        assert!(resources.is_empty());
+        let addresses: Vec<std::net::SocketAddr> =
+            serde_json::from_reader(std::io::stdin()).unwrap();
+        for address in addresses {
+            let result = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(5));
+            eprintln!("confined blocking connect {address}: {result:?}");
+            let result = mio::net::TcpStream::connect(address);
+            eprintln!("confined mio connect {address}: {result:?}");
+            if let Ok(stream) = result {
+                let stream: std::net::TcpStream = stream.into();
+                let mut stream = mio::net::TcpStream::from_std(stream);
+                let mut poll = mio::Poll::new().unwrap();
+                poll.registry()
+                    .register(&mut stream, mio::Token(0), mio::Interest::WRITABLE)
+                    .unwrap();
+                let mut events = mio::Events::with_capacity(8);
+                poll.poll(&mut events, Some(Duration::from_secs(6)))
+                    .unwrap();
+                eprintln!(
+                    "confined mio events {address}: {events:?}, error={:?}, peer={:?}",
+                    stream.take_error(),
+                    stream.peer_addr()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn external_network_diagnostic() {
+        let addresses: Vec<std::net::SocketAddr> = ["1.1.1.1:443", "1.0.0.1:443"]
+            .into_iter()
+            .map(|s| s.parse().unwrap())
+            .collect();
+        for address in &addresses {
+            eprintln!(
+                "host connect {address}: {:?}",
+                std::net::TcpStream::connect_timeout(address, Duration::from_secs(5))
+            );
+        }
+        let mut config = tempfile::tempfile().unwrap();
+        serde_json::to_writer(&mut config, &addresses).unwrap();
+        std::io::Seek::rewind(&mut config).unwrap();
+        let stderr = std::io::stderr();
+        let child = AppContainer::new(&std::env::current_exe().unwrap())
+            .unwrap()
+            .spawn(
+                &[
+                    "windows::tests::external_child".into(),
+                    "--exact".into(),
+                    "--nocapture".into(),
+                ],
+                [config.as_handle(), stderr.as_handle(), stderr.as_handle()],
+                &[],
+                super::super::Network::Ip,
+            )
+            .unwrap();
+        assert!(child.wait(Duration::from_secs(30)).unwrap().success());
+    }
+
+    #[test]
     fn network_child() {
         let Some(resources) = (unsafe { inherited_resources() }).unwrap() else {
             return;

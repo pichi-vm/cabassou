@@ -270,6 +270,7 @@ dependencies = [
  "landlock",
  "libc",
  "log",
+ "mio",
  "seccompiler",
  "serde_json",
  "tempfile",
