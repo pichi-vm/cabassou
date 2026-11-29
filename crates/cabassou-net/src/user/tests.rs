@@ -1413,3 +1413,28 @@ fn router_solicitation_gets_advertisement() {
         "RA should advertise the ULA prefix for SLAAC"
     );
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "native network diagnostic"]
+fn confined_masquerade_diagnostic() {
+    use cabassou_sandbox::{Network, windows::AppContainer};
+    use std::os::windows::io::AsHandle;
+    let stdin = std::fs::File::open("NUL").unwrap();
+    let stderr = std::io::stderr();
+    let child = AppContainer::new(&std::env::current_exe().unwrap())
+        .unwrap()
+        .spawn(
+            &[
+                "user::tests::masquerade_holds_to_real_internet".into(),
+                "--exact".into(),
+                "--ignored".into(),
+                "--nocapture".into(),
+            ],
+            [stdin.as_handle(), stderr.as_handle(), stderr.as_handle()],
+            &[],
+            Network::Ip,
+        )
+        .unwrap();
+    assert!(child.wait(Duration::from_secs(25)).unwrap().success());
+}

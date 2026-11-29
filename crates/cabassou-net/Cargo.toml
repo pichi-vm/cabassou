@@ -34,6 +34,7 @@ serde.workspace = true
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
+cabassou-sandbox.workspace = true
 # The frontend's queue marshalling is unit-tested against a real guest-memory
 # mmap, exactly like cabassou-virtio-console.
 vm-memory = { workspace = true }

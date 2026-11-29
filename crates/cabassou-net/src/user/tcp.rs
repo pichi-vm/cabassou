@@ -102,6 +102,7 @@ impl TcpFlow {
     /// error, then confirm with `peer_addr` (a spurious WRITABLE may fire before
     /// the connect is truly established on some platforms).
     pub(super) fn note_writable(&mut self) {
+        eprintln!("flow WRITABLE {self:?}, peer={:?}", self.stream.peer_addr());
         if self.connected || self.reset {
             return;
         }
@@ -175,6 +176,7 @@ impl TcpFlow {
             return true;
         }
         if self.started.elapsed() >= CONNECT_TIMEOUT {
+            eprintln!("flow connect timeout {self:?}");
             self.reset = true;
             return false;
         }
