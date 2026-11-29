@@ -102,7 +102,6 @@ impl TcpFlow {
     /// error, then confirm with `peer_addr` (a spurious WRITABLE may fire before
     /// the connect is truly established on some platforms).
     pub(super) fn note_writable(&mut self) {
-        eprintln!("flow WRITABLE {self:?}, peer={:?}", self.stream.peer_addr());
         if self.connected || self.reset {
             return;
         }
@@ -112,7 +111,14 @@ impl TcpFlow {
                 // peer_addr per the mio docs: a spurious WRITABLE can fire
                 // before the connect is truly established on some platforms.
                 match self.stream.peer_addr() {
-                    Ok(_) => self.connected = true,
+                    Ok(_) => {
+                        // Winsock can reject TCP_NODELAY while the nonblocking
+                        // connect is pending. Configure it only after completion.
+                        match self.stream.set_nodelay(true) {
+                            Ok(()) => self.connected = true,
+                            Err(_) => self.reset = true,
+                        }
+                    }
                     // NotConnected/WouldBlock: spurious event, still connecting.
                     Err(e)
                         if e.kind() == std::io::ErrorKind::NotConnected
@@ -176,7 +182,6 @@ impl TcpFlow {
             return true;
         }
         if self.started.elapsed() >= CONNECT_TIMEOUT {
-            eprintln!("flow connect timeout {self:?}");
             self.reset = true;
             return false;
         }

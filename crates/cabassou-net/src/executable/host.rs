@@ -11,12 +11,7 @@ pub struct HostNetwork;
 
 impl NetworkResources for HostNetwork {
     fn connect_tcp(&self, address: SocketAddr) -> io::Result<TcpStream> {
-        let stream = mio::net::TcpStream::connect(address)?;
-        // Configure before granting the socket to a confined worker.
-        let result = stream.set_nodelay(true);
-        eprintln!("TCP_NODELAY {address}: {result:?}");
-        result?;
-        Ok(stream.into())
+        mio::net::TcpStream::connect(address).map(Into::into)
     }
 
     fn connect_udp(&self, address: SocketAddr) -> io::Result<UdpSocket> {
