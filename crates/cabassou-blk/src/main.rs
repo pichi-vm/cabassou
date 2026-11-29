@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 use argh::FromArgs;
-use cabassou_protocol::Server;
+use cabassou_protocol::program::{self, Prepared};
 use cabassou_sandbox::Policy;
-use std::{path::PathBuf, sync::Arc};
+use std::{fs::File, io, path::PathBuf, sync::Arc};
 
 #[derive(FromArgs)]
 /// Standalone virtio-blk vhost-user backend.
 struct Args {
-    /// unix socket accepting one frontend
+    /// endpoint: Unix socket or Windows ALPC rendezvous file
     #[argh(option)]
     socket: PathBuf,
     /// raw or qcow2 disk image
@@ -23,62 +23,139 @@ struct Args {
     #[argh(switch)]
     read_only: bool,
 }
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+#[derive(serde::Serialize, serde::Deserialize)]
+enum Backing {
+    Image {
+        format: Format,
+        read_only: bool,
+    },
+    Gpt {
+        device_id: [u8; 20],
+        disk_guid: [u8; 16],
+        partitions: Vec<cabassou_blk::gpt::PartitionSpec>,
+    },
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum Format {
+    Raw,
+    Qcow2,
+}
+
+fn main() -> io::Result<()> {
     env_logger::init();
     let args: Args = argh::from_env();
-    let backing: Arc<dyn cabassou_blk::BlockBacking> = match (&args.image, &args.gpt) {
-        (Some(image), None) => {
+    let endpoint = args.socket.clone();
+    // SAFETY: dedicated entry point; the frontend owns stable shared RAM
+    // and accepts the vhost-user aliasing contract.
+    #[allow(unsafe_code)]
+    unsafe {
+        program::run(&endpoint, || prepare(args), construct)
+    }
+}
+
+fn prepare(args: Args) -> io::Result<Prepared<Backing>> {
+    let (config, files) = match (&args.image, &args.gpt) {
+        (Some(path), None) => {
             let file = std::fs::OpenOptions::new()
                 .read(true)
                 .write(!args.read_only)
-                .open(image)?;
-            match args.format.as_deref().unwrap_or("raw") {
-                "raw" => Arc::new(cabassou_blk::RawImageBacking::new(file, args.read_only)?),
-                "qcow2" => {
+                .open(path)?;
+            let format = match args.format.as_deref().unwrap_or("raw") {
+                "raw" => Format::Raw,
+                "qcow2" => Format::Qcow2,
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "format must be raw or qcow2",
+                    ));
+                }
+            };
+            (
+                Backing::Image {
+                    format,
+                    read_only: args.read_only,
+                },
+                vec![file],
+            )
+        }
+        (None, Some(path)) if args.format.is_none() => {
+            let spec: Gpt = serde_json::from_reader(File::open(path)?)?;
+            let device_id = spec.device_id.as_bytes().try_into().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "device_id must encode exactly 20 bytes",
+                )
+            })?;
+            let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+            let (files, partitions): (Vec<_>, Vec<_>) = spec
+                .partitions
+                .into_iter()
+                .map(|part| Ok((File::open(parent.join(part.path))?, part.metadata)))
+                .collect::<io::Result<Vec<_>>>()?
+                .into_iter()
+                .unzip();
+            (
+                Backing::Gpt {
+                    device_id,
+                    disk_guid: spec.disk_guid.into_bytes(),
+                    partitions,
+                },
+                files,
+            )
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "choose exactly one of --image or --gpt; --format applies to --image",
+            ));
+        }
+    };
+    Ok(Prepared {
+        config,
+        files,
+        policy: Policy::new(),
+    })
+}
+
+fn construct(config: Backing, files: Vec<File>) -> io::Result<cabassou_blk::VirtioBlk> {
+    let backing: Arc<dyn cabassou_blk::BlockBacking> = match config {
+        Backing::Gpt {
+            device_id,
+            disk_guid,
+            partitions,
+        } => {
+            if partitions.len() != files.len() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Arc::new(
+                cabassou_blk::gpt::assemble(
+                    device_id,
+                    disk_guid,
+                    files.into_iter().zip(partitions).collect(),
+                )
+                .map_err(io::Error::other)?,
+            )
+        }
+        Backing::Image { format, read_only } => {
+            let [file]: [File; 1] = files.try_into().map_err(|_| io::ErrorKind::InvalidInput)?;
+            match format {
+                Format::Raw => Arc::new(cabassou_blk::RawImageBacking::new(file, read_only)?),
+                Format::Qcow2 => {
                     let storage = imago::file::File::from_open_file(
                         file,
-                        imago::StorageOpenOptions::new().write(!args.read_only),
+                        imago::StorageOpenOptions::new().write(!read_only),
                     )?;
-                    Arc::new(cabassou_blk::backing::Qcow2Backing::open(
-                        storage,
-                        args.read_only,
-                    )?)
+                    Arc::new(
+                        cabassou_blk::backing::Qcow2Backing::open(storage, read_only)
+                            .map_err(io::Error::other)?,
+                    )
                 }
-                _ => return Err("format must be raw or qcow2".into()),
             }
-        }
-        (None, Some(path)) if args.format.is_none() => Arc::new(open_gpt(path)?),
-        _ => {
-            return Err(
-                "choose exactly one of --image or --gpt; --format applies to --image".into(),
-            );
         }
     };
     let read_only = backing.is_read_only();
-    let device = cabassou_blk::VirtioBlk::new(backing, read_only);
-    let policy = Policy::new();
-    #[cfg(unix)]
-    let channel = cabassou_protocol::unix::listen_once(&args.socket)?;
-    #[cfg(windows)]
-    return Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "use an ALPC endpoint on Windows",
-    )
-    .into());
-    #[cfg(unix)]
-    {
-        // SAFETY: this dedicated executable has not started worker threads.
-        #[allow(unsafe_code)]
-        let _restricted = unsafe { policy.restrict()? };
-
-        // SAFETY: the local frontend owns stable shared RAM for the session;
-        // the binary accepts the vhost-user backing and aliasing contract.
-        #[allow(unsafe_code)]
-        unsafe {
-            Server::new(device).serve(channel)?;
-        }
-        Ok(())
-    }
+    Ok(cabassou_blk::VirtioBlk::new(backing, read_only))
 }
 
 #[derive(serde::Deserialize)]
@@ -92,19 +169,4 @@ struct Partition {
     path: PathBuf,
     #[serde(flatten)]
     metadata: cabassou_blk::gpt::PartitionSpec,
-}
-fn open_gpt(path: &std::path::Path) -> anyhow::Result<cabassou_blk::gpt::VgptBacking> {
-    let config: Gpt = serde_json::from_reader(std::fs::File::open(path)?)?;
-    let id = config
-        .device_id
-        .as_bytes()
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("device_id must encode exactly 20 bytes"))?;
-    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let partitions = config
-        .partitions
-        .into_iter()
-        .map(|part| Ok((std::fs::File::open(parent.join(part.path))?, part.metadata)))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    cabassou_blk::gpt::assemble(id, config.disk_guid.into_bytes(), partitions)
 }

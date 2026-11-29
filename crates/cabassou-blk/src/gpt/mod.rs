@@ -6,7 +6,7 @@ pub use backing::VgptBacking;
 use std::fs::File;
 
 /// Partition identity, stamped into the GPT without domain-specific inference.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PartitionSpec {
     pub partuuid: uuid::Uuid,
     pub typeguid: uuid::Uuid,
