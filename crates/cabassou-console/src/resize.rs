@@ -3,8 +3,6 @@
 
 //! Private native endpoint, polled by the existing virtio control worker.
 
-#![forbid(unsafe_code)]
-
 use crate::ConsoleSize;
 use interprocess::local_socket::{Listener, Stream, prelude::*};
 use std::{
@@ -67,16 +65,26 @@ impl Input {
     }
 }
 
+#[cfg(unix)]
+type Endpoint = Listener;
+#[cfg(unix)]
+type Incoming = Stream;
+#[cfg(windows)]
+use native::{Endpoint, Incoming};
+#[cfg(windows)]
+#[path = "resize/windows.rs"]
+mod native;
+
 #[derive(Debug)]
 pub struct Receiver {
-    listener: Listener,
+    listener: Endpoint,
     pending: Option<Pending>,
     current: Arc<AtomicU32>,
 }
 
 #[derive(Debug)]
 struct Pending {
-    stream: Stream,
+    stream: Incoming,
     bytes: [u8; 4],
     read: usize,
     deadline: Instant,
@@ -86,10 +94,33 @@ impl Receiver {
     /// Use an endpoint acquired by the executable, before confinement.
     pub fn new(listener: Listener) -> Self {
         Self {
-            listener,
+            listener: listener.into(),
             pending: None,
             current: Arc::new(AtomicU32::new(0)),
         }
+    }
+
+    /// Adopt an acquired local listener without reopening its namespace.
+    /// On Unix the caller retains responsibility for removing the socket name.
+    /// On Windows one synchronous pipe instance is reused for each connection;
+    /// reconnecting does not acquire another named-pipe instance after sandboxing.
+    pub fn from_file(file: std::fs::File) -> io::Result<Self> {
+        #[cfg(unix)]
+        let listener = {
+            use interprocess::{local_socket::ListenerNonblockingMode, os::unix::uds_local_socket};
+            let listener = Listener::from(uds_local_socket::Listener::from(
+                std::os::fd::OwnedFd::from(file),
+            ));
+            listener.set_nonblocking(ListenerNonblockingMode::Both)?;
+            listener
+        };
+        #[cfg(windows)]
+        let listener = native::Endpoint::from_file(file)?;
+        Ok(Self {
+            listener,
+            pending: None,
+            current: Arc::new(AtomicU32::new(0)),
+        })
     }
 
     pub(crate) fn current(&self) -> Arc<AtomicU32> {
@@ -176,7 +207,15 @@ mod tests {
             .name(endpoint.as_path().to_fs_name::<GenericFilePath>()?)
             .nonblocking(ListenerNonblockingMode::Both)
             .create_sync()?;
+        #[cfg(unix)]
         let mut receiver = Receiver::new(listener);
+        #[cfg(windows)]
+        let mut receiver = {
+            let Listener::NamedPipe(listener) = listener;
+            Receiver::from_file(std::fs::File::from(
+                std::os::windows::io::OwnedHandle::from(listener),
+            ))?
+        };
         let current = receiver.current();
         let mut receive = move || receiver.poll();
         let mut first = Stream::connect(endpoint.as_path().to_fs_name::<GenericFilePath>()?)?;
@@ -198,9 +237,18 @@ mod tests {
         let mut stalled = Stream::connect(endpoint.as_path().to_fs_name::<GenericFilePath>()?)?;
         stalled.write_all(&[1])?;
         assert_eq!(receive()?, None);
-        let mut next = Stream::connect(endpoint.as_path().to_fs_name::<GenericFilePath>()?)?;
-        next.write_all(&[120, 0, 41, 0])?;
         let deadline = Instant::now() + Duration::from_secs(3);
+        let mut next = loop {
+            match Stream::connect(endpoint.as_path().to_fs_name::<GenericFilePath>()?) {
+                Ok(stream) => break stream,
+                Err(_) if Instant::now() < deadline => {
+                    assert_eq!(receive()?, None);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        next.write_all(&[120, 0, 41, 0])?;
         let size = loop {
             if let Some(size) = receive()? {
                 break size;
