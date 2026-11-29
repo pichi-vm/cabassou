@@ -3,7 +3,7 @@
 
 // SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
 
-//! Transport-independent virtio-fs backend implementing [`VirtioDevice`].
+//! Transport-independent virtio-fs backend implementing [`Backend`].
 //!
 //! virtio-fs (virtio 1.2 §5.11) shares a host directory into the guest by
 //! speaking the Linux FUSE protocol over virtqueues. The guest mounts it with
@@ -14,7 +14,7 @@
 //!
 //! Layout: one hiprio queue (queue 0) plus one request queue (queue 1). The
 //! FUSE dispatch is uniform, so a worker is spawned per queue and both drive
-//! the same [`fuse::dispatch`] against shared, mutex-guarded server state.
+//! the same FUSE dispatcher against shared, mutex-guarded server state.
 //! DAX / shared-memory windows are not implemented; all I/O flows as FUSE
 //! messages through the queues.
 

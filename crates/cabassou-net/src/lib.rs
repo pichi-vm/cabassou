@@ -3,13 +3,10 @@
 
 // SPDX-License-Identifier: Apache-2.0
 
-//! In-process virtio-net device implementing [`VirtioDevice`].
+//! Virtio-net backend implementing [`Backend`].
 //!
-//! The device is transport- and host-agnostic, driven directly by the Machine
-//! attachment exactly like [`dillo_virtio_console`] and `dillo-virtio-vsock`.
-//! The transport (virtio-pci or virtio-mmio) wraps this device, handles
-//! config-space + queue setup, and calls [`VirtioNet::activate`] once the guest
-//! writes `DRIVER_OK`. We then spawn:
+//! The caller supplies a [`NetBackend`] and typed configuration. Activation
+//! starts workers over the admitted queues:
 //!
 //! - a **TX worker** that blocks on the TX queue kick, strips the 12-byte
 //!   `virtio_net_hdr` off each guest frame, and hands the raw Ethernet frame to

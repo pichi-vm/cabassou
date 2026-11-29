@@ -1,18 +1,15 @@
 // SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! virtio-console device implementing [`VirtioDevice`].
+//! Virtio-console backend implementing [`Backend`].
 //!
-//! The device is driven directly by the Machine attachment. The
-//! transport (virtio-pci, in crate `virtio-pci`) wraps this device,
-//! handles config-space + BAR MMIO, and calls [`activate`] once the
-//! guest writes DRIVER_OK. We then spawn a TX worker that drains the
-//! TX queue and writes the bytes to stdout, plus an RX worker that
-//! forwards host stdin into guest-provided receive buffers.
+//! [`ConsoleIo`] supplies owned input and output resources. Activation starts
+//! queue workers over those resources; the library does not acquire stdio,
+//! configure a terminal, or choose process confinement.
 //!
 //! Two queues per virtio-console spec §5.3:
-//! - Queue 0: RX (host → guest input from stdin).
-//! - Queue 1: TX (guest → host output → stdout).
+//! - Queue 0: RX (host → guest input stream).
+//! - Queue 1: TX (guest → host output stream).
 //!
 //! With no named ports or resize endpoint configured that is the whole device.
 //!
@@ -26,12 +23,10 @@
 //! | 2 / 3 | control receiveq / transmitq |
 //! | 2i+2 / 2i+3 | named port id *i* (i ≥ 1) RX / TX |
 //!
-//! Each named port's host backend is an inherited `pipe:N` end (see
-//! [`pipe`]); an omitted direction is closed and gets no worker at all. The
-//! control plane ([`control`]) announces every port — including port 0, which
+//! Each named port owns its [`pipe::PipeEnd`] resources; an omitted direction
+//! is closed and gets no worker at all. The
+//! control plane announces every port — including port 0, which
 //! under MULTIPORT exists only because the control plane creates it.
-//!
-//! See `DESIGN-named-ports.md` and `PLAN-named-ports.md` in this crate.
 mod control;
 mod input;
 pub mod pipe;

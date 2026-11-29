@@ -6,11 +6,11 @@
 //! Format-aware virtio-blk device implementing [`Backend`].
 //!
 //! A [`BlockBacking`] session supplies reads and optional mutation authority for
-//! raw, qcow2, or synthesized GPT storage. The transport (PCI or MMIO) supplies
-//! negotiated features and activates one request worker through the host boundary.
+//! raw, qcow2, or synthesized GPT storage. The caller supplies negotiated features
+//! and an admitted queue, then activation starts one request worker.
 //! Requests support read, write, flush, get-id and discard as
-//! advertised by the backing. Process isolation and confinement are host-backend
-//! responsibilities; see the repository's design rules and qualification gates.
+//! advertised by the backing. The standalone executable owns resource acquisition
+//! and process confinement.
 
 pub mod backing;
 pub mod gpt;
@@ -183,7 +183,7 @@ impl WritableBlockBacking for RawImageBacking {
 }
 
 // ---------------------------------------------------------------------------
-// VirtioBlk — the VirtioDevice
+// VirtioBlk — the queue backend
 // ---------------------------------------------------------------------------
 
 /// A virtio-blk backend with one queue worker.

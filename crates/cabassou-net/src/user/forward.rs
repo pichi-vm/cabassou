@@ -10,8 +10,8 @@
 //! connection (TCP) or datagram (UDP) arrives, the stack originates the
 //! matching flow into the guest (`10.0.2.15:<guest_port>`) and bridges it.
 //!
-//! This module owns the type the rest of dillo passes in (translated from the
-//! config's `ForwardSpec`) and the bound, mio-registered listeners. The
+//! This module owns the forward configuration and the bound, mio-registered
+//! listeners supplied through the caller's resource provider. The
 //! accept/relay orchestration lives in [`stack`](super::stack), which owns the
 //! smoltcp interface needed to originate guest-side sockets.
 
@@ -29,8 +29,8 @@ pub enum Proto {
 
 /// One inbound port-forward rule: host `(ip, port)` → guest `guest_port`.
 ///
-/// This is the backend's own type (not the config's `ForwardSpec`), so the net
-/// crate stays independent of `dillo-config`; `main.rs` translates between them.
+/// The executable acquires host listeners; this type describes how the backend
+/// connects each one to the guest.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Forward {
     pub proto: Proto,

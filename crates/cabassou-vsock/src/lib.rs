@@ -3,11 +3,11 @@
 
 // SPDX-License-Identifier: Apache-2.0
 
-//! virtio-vsock device implementing [`VirtioDevice`].
+//! virtio-vsock device implementing [`Backend`].
 //!
 //! The connection state machine, packet codec and socket I/O are independent
-//! of the parent transport. A confined worker may receive connected streams
-//! from its launcher instead of opening host paths itself.
+//! of the frontend transport. The caller supplies a connector; the library
+//! owns connected streams and performs their I/O through retirement.
 //!
 //! Three queues per virtio-vsock spec §5.10:
 //! - Queue 0: RX (host → guest).
@@ -15,7 +15,8 @@
 //! - Queue 2: event (unused; drained/ignored).
 //!
 //! The device terminates vsock itself and bridges each guest-initiated
-//! connection (to host CID 2, port N) to a host Unix socket at `<uds>/N.sock`.
+//! connection (to host CID 2, port N) through that connector. The standalone
+//! executable connects to a host Unix socket at `<directory>/N.sock`.
 //! There is no kernel `/dev/vhost-vsock` dependency.
 
 mod csm;
