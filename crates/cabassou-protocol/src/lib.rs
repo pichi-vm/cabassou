@@ -34,6 +34,8 @@ pub struct Message {
 /// Framed messages and their native resources, without process-launch policy.
 pub trait Channel: Send + std::fmt::Debug {
     fn send(&mut self, bytes: &[u8], resources: &[BorrowedResource<'_>]) -> io::Result<()>;
+    /// `BrokenPipe` means the peer closed between complete messages. A
+    /// truncated stream message returns `UnexpectedEof` instead.
     fn receive(&mut self) -> io::Result<Message>;
     fn try_clone(&self) -> io::Result<Box<dyn Channel>>;
     /// Wake blocked receivers and refuse further traffic on this connection.

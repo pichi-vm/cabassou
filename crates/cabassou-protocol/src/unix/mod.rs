@@ -46,7 +46,12 @@ impl Connection {
         Self::from_stream(UnixStream::connect(path)?)
     }
 
-    fn read_exact(&mut self, mut bytes: &mut [u8], resources: &mut Vec<OwnedFd>) -> io::Result<()> {
+    fn read_exact(
+        &mut self,
+        mut bytes: &mut [u8],
+        resources: &mut Vec<OwnedFd>,
+        mut boundary: bool,
+    ) -> io::Result<()> {
         while !bytes.is_empty() {
             #[cfg(target_os = "linux")]
             let flags = MsgFlags::MSG_CMSG_CLOEXEC;
@@ -78,8 +83,14 @@ impl Connection {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             if count == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
+                return Err(if boundary && resources.is_empty() {
+                    io::ErrorKind::BrokenPipe
+                } else {
+                    io::ErrorKind::UnexpectedEof
+                }
+                .into());
             }
+            boundary = false;
             bytes = &mut bytes[count..];
         }
         Ok(())
@@ -121,13 +132,13 @@ impl Channel for Connection {
     fn receive(&mut self) -> io::Result<Message> {
         let mut bytes = vec![0; HEADER];
         let mut resources = Vec::new();
-        self.read_exact(&mut bytes, &mut resources)?;
+        self.read_exact(&mut bytes, &mut resources, true)?;
         let size = u32::from_ne_bytes(bytes[8..12].try_into().unwrap()) as usize;
         if size > MAX_MESSAGE - HEADER {
             return Err(io::ErrorKind::InvalidData.into());
         }
         bytes.resize(HEADER + size, 0);
-        self.read_exact(&mut bytes[HEADER..], &mut resources)?;
+        self.read_exact(&mut bytes[HEADER..], &mut resources, false)?;
         #[cfg(not(target_os = "linux"))]
         for resource in &resources {
             nix::fcntl::fcntl(
@@ -152,6 +163,32 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::os::fd::AsFd;
+
+    #[test]
+    fn clean_close_is_distinct_from_truncation() {
+        for prefix in [
+            Vec::new(),
+            vec![1],
+            vec![0; HEADER - 1],
+            [1u32, 1, 8]
+                .into_iter()
+                .flat_map(u32::to_ne_bytes)
+                .collect(),
+        ] {
+            let (mut channel, remote) = pair().unwrap();
+            let mut peer = UnixStream::from(remote);
+            peer.write_all(&prefix).unwrap();
+            drop(peer);
+            assert_eq!(
+                channel.receive().unwrap_err().kind(),
+                if prefix.is_empty() {
+                    io::ErrorKind::BrokenPipe
+                } else {
+                    io::ErrorKind::UnexpectedEof
+                }
+            );
+        }
+    }
 
     #[test]
     fn header_has_no_private_envelope() {

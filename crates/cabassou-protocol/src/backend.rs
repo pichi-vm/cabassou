@@ -641,9 +641,16 @@ pub(crate) fn serve<B: DeviceBackend>(device: B, mut channel: Box<dyn Channel>) 
     };
     let result = (|| {
         loop {
-            let message = channel
-                .receive()
-                .map_err(|e| io::Error::new(e.kind(), format!("vhost backend receive: {e}")))?;
+            let message = match channel.receive() {
+                Ok(message) => message,
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+                Err(error) => {
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!("vhost backend receive: {error}"),
+                    ));
+                }
+            };
             let frame = Frame::decode(&message.bytes)?;
             require(
                 frame.flags & wire::REPLY == 0
