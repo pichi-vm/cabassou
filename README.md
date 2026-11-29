@@ -58,3 +58,7 @@ Use `aarch64-unknown-linux-musl` with `--arch aarch64` for Arm; either `pci` or
 `mmio` selects the device transport. Kernels are checksum-verified release
 artifacts from Cloud Hypervisor's Linux tree. Console, backend and QEMU logs and
 the decoded report are retained under `target/qemu-guest` on success or failure.
+
+The independent `fuzz/` workspace exercises network frame dispatch and the DNS,
+DHCP and NDP parsers. With `cargo-fuzz` installed, run `cargo fuzz run net_demux`,
+`dns_query`, `dhcp_parse`, or `ndp_parse` from that directory.

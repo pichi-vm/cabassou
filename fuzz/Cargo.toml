@@ -1,0 +1,42 @@
+[package]
+name = "cabassou-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+cabassou-net = { path = "../crates/cabassou-net" }
+
+[[bin]]
+name = "net_demux"
+path = "fuzz_targets/net_demux.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dns_query"
+path = "fuzz_targets/dns_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dhcp_parse"
+path = "fuzz_targets/dhcp_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ndp_parse"
+path = "fuzz_targets/ndp_parse.rs"
+test = false
+doc = false
+bench = false

@@ -1,2 +1,6 @@
 /target/
 __pycache__/
+
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/corpus/
