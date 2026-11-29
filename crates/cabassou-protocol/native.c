@@ -64,18 +64,32 @@ DWORD wm_process_sid(HANDLE process, BYTE **sid, DWORD *length)
     return error;
 }
 
-DWORD wm_peer_sid(HANDLE port, PortMessage *message, BYTE **sid, DWORD *length)
+DWORD wm_peer_matches(HANDLE port, PortMessage *message, const BYTE *allowed, DWORD length)
 {
+    union { uint64_t align; BYTE bytes[SECURITY_MAX_SID_SIZE]; } user;
+    ULONG returned = 0;
     HANDLE process;
+    BYTE *identity = NULL;
+    DWORD identity_length, error;
     OBJECT_ATTRIBUTES oa = {0};
-    oa.Length = sizeof(oa);
-    // Resolve the sender through the live kernel message, not a supplied PID.
-    // Query-only authority cannot access the peer's memory or handle table.
-    DWORD error = result(NtAlpcOpenSenderProcess(&process, port, message, 0,
-                        PROCESS_QUERY_LIMITED_INFORMATION, &oa));
+    if (length < 8 || length != 8u + 4u * allowed[1] || !IsValidSid((PSID)allowed))
+        return ERROR_INVALID_SID;
+    // Query the kernel message's effective user directly. A contained server
+    // need not acquire a process handle to authenticate a desktop frontend.
+    error = result(NtAlpcQueryInformationMessage(port, message, 0,
+                    user.bytes, sizeof(user.bytes), &returned));
     if (error) return error;
-    error = wm_process_sid(process, sid, length);
+    if (EqualSid(user.bytes, (PSID)allowed)) return ERROR_SUCCESS;
+    // A listener restricted to a particular AppContainer additionally checks
+    // that identity through the sender retained by this same live message.
+    oa.Length = sizeof(oa);
+    error = result(NtAlpcOpenSenderProcess(&process, port, message, 0,
+                    PROCESS_QUERY_LIMITED_INFORMATION, &oa));
+    if (error) return error;
+    error = wm_process_sid(process, &identity, &identity_length);
     CloseHandle(process);
+    if (!error && !EqualSid(identity, (PSID)allowed)) error = ERROR_ACCESS_DENIED;
+    free(identity);
     return error;
 }
 

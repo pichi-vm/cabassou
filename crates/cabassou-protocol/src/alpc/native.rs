@@ -41,7 +41,7 @@ struct Packet {
 
 unsafe extern "C" {
     fn wm_process_sid(process: HANDLE, sid: *mut *mut u8, length: *mut u32) -> u32;
-    fn wm_peer_sid(port: HANDLE, header: *mut Header, sid: *mut *mut u8, length: *mut u32) -> u32;
+    fn wm_peer_matches(port: HANDLE, header: *mut Header, sid: *const u8, length: u32) -> u32;
     fn wm_free(value: *mut c_void);
     fn wm_listen(name: *const u16, sid: *const u8, length: u32, port: *mut HANDLE) -> u32;
     fn wm_connect(name: *const u16, port: *mut HANDLE) -> u32;
@@ -247,12 +247,14 @@ impl Port {
             Self::new(OwnedHandle::from_raw_handle(handle), true)
         }
     }
-    pub(super) fn peer_identity(&self, header: &mut Header) -> io::Result<Vec<u8>> {
+    pub(super) fn matches_identity(&self, header: &mut Header, identity: &[u8]) -> io::Result<()> {
         let handle = self.handle()?;
-        // SAFETY: the header is an unmodified kernel connection request on this
-        // listener. Native code queries only that sender's process identity.
-        sid(|bytes, len| unsafe { wm_peer_sid(handle.as_raw_handle(), header, bytes, len) })
+        let length = u32::try_from(identity.len()).map_err(io::Error::other)?;
+        // SAFETY: authenticate the sender retained by this listener's live
+        // message; native code validates the complete expected SID first.
+        check(unsafe { wm_peer_matches(handle.as_raw_handle(), header, identity.as_ptr(), length) })
     }
+
     pub(super) fn accept(
         &self,
         header: &mut Header,

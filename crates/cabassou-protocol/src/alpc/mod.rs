@@ -71,7 +71,7 @@ impl Server {
     fn dispatch(self: &Arc<Self>, message: Received) {
         match message {
             Received::Connect(mut header, valid) => {
-                let identity = self.port.peer_identity(&mut header);
+                let identity = self.port.matches_identity(&mut header, &self.identity);
                 let mut incoming = self.incoming.lock().unwrap();
                 incoming
                     .pending
@@ -84,7 +84,7 @@ impl Server {
                     && incoming.accepting
                     && incoming.pending.len() < 16
                     && context != usize::MAX
-                    && identity.is_ok_and(|sid| sid == self.identity);
+                    && identity.is_ok();
                 if let Ok(Some(port)) = self.port.accept(&mut header, context, allow) {
                     incoming.next += 1;
                     let session = Arc::new(Session::new(port, Some(Arc::clone(self))));
