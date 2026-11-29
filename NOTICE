@@ -1,0 +1,12 @@
+Cabassou
+Copyright the Cabassou authors.
+
+This product includes software derived from Firecracker
+(https://github.com/firecracker-microvm/firecracker),
+Copyright Amazon.com, Inc. or its affiliates,
+licensed under Apache-2.0 OR BSD-3-Clause.
+
+The connection state machine and credit-based flow control in
+crates/cabassou-vsock/src/csm.rs are derived from Firecracker's vsock device.
+That file carries an SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause header;
+the remainder of Cabassou is licensed under Apache-2.0.

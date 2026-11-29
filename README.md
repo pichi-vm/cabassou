@@ -10,6 +10,18 @@ not depend on a VMM. Integration tests use QEMU.
 
 This workspace is under development; published APIs are not yet stable.
 
+Each binary describes its resources with `--help` and accepts `--socket` for
+its vhost-user endpoint. `cabassou-net` defaults to user networking; Linux also
+supports `--backend bridge --iface br0` and `--backend macvtap --iface macvtap0`.
+On macOS, `--backend bridge --iface en0` uses vmnet and needs root or the vmnet
+entitlement. Interface creation and fixed port-forward listeners are acquired
+before confinement. User networking may open outbound sockets under its network
+policy; bridge backends retain only their acquired endpoint.
+
+`cabassou-console --input - --output -` owns interactive terminal mode for its
+session. Windows adapts terminal input to a pipe before starting the contained
+backend; the library only receives owned input/output streams.
+
 `snuffler` is the Linux guest probe and shared report schema. Its device and
 benchmark probes are independent of the VMM. Existing `dillo.*` kernel command
 line options and report delimiters retain their spelling for existing consumers.
