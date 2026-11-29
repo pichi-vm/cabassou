@@ -22,19 +22,17 @@
 //! status), so the guest reads the host-assigned MAC and sees a link-up NIC.
 //!
 //! The L2 transport itself lives behind [`NetBackend`]: the cross-platform,
-//! no-privilege [`UserNetBackend`] (the default), plus the Linux
-//! [`BridgeBackend`] and [`MacvtapBackend`]. [`NullBackend`] remains a portable
-//! sink used by tests.
+//! [`UserNetBackend`] accepts socket resources supplied by its caller. Linux
+//! TAP/macvtap resources are adopted as `FrameFd`; the binary acquires and
+//! configures those interfaces. [`NullBackend`] is a portable test sink.
 
 mod backend;
 mod user;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 mod bridge;
 #[cfg(target_os = "linux")]
 mod linux_fd;
-#[cfg(target_os = "linux")]
-mod macvtap;
 
 use std::sync::{Arc, Mutex};
 
@@ -50,14 +48,10 @@ pub use user::{
     fuzz_inspect_frame, fuzz_parse_dhcp, fuzz_parse_dns_query, fuzz_parse_router_solicit,
 };
 
-#[cfg(target_os = "linux")]
-pub use bridge::BridgeBackend;
 #[cfg(target_os = "macos")]
 pub use bridge::VmnetBackend;
 #[cfg(target_os = "linux")]
 pub use linux_fd::FrameFd;
-#[cfg(target_os = "linux")]
-pub use macvtap::MacvtapBackend;
 
 /// VIRTIO_F_VERSION_1 from the virtio 1.x spec.
 const VIRTIO_F_VERSION_1: u64 = 1 << 32;

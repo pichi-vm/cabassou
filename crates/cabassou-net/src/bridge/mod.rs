@@ -15,12 +15,8 @@
 //! All variants need privilege (`CAP_NET_ADMIN` / root); failures surface
 //! cleanly rather than panicking.
 
-#[cfg(target_os = "linux")]
-mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
-#[cfg(target_os = "linux")]
-pub use linux::BridgeBackend;
 #[cfg(target_os = "macos")]
 pub use macos::VmnetBackend;
