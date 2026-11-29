@@ -7,6 +7,7 @@ feature negotiation, memory export, queue configuration, kicks, and interrupts.
 """
 import argparse
 import contextlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -232,13 +233,21 @@ def session(binary_dir, transport, kind, arguments, qemu_device):
             finally:
                 if guest:
                     guest.close()
-                for process in [qemu, backend]:
-                    if process and process.poll() is None:
-                        process.terminate()
-                        try:
-                            process.wait(timeout=10)
-                        except subprocess.TimeoutExpired:
-                            process.kill(); process.wait()
+                failed = sys.exc_info()[0] is not None
+                if qemu and qemu.poll() is None:
+                    qemu.terminate()
+                    try:
+                        qemu.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        qemu.kill(); qemu.wait()
+                try:
+                    status = backend.wait(timeout=10)
+                    if not failed:
+                        assert status == 0, f"backend did not retire cleanly: {status}"
+                except subprocess.TimeoutExpired:
+                    backend.kill(); backend.wait()
+                    if not failed:
+                        raise AssertionError("backend did not retire after QEMU disconnected")
 
 
 def block(binary_dir, transport):
@@ -273,6 +282,44 @@ def console(binary_dir, transport):
             guest.submit(1, [(0x4000, payload, False)])
             wait_for(lambda: output.read_bytes() == payload, "console did not preserve output bytes")
         print("PASS console: QEMU generic frontend delivered binary console output", flush=True)
+        incoming = Path(directory) / "input"
+        incoming.write_bytes(b"host input\x00\xff")
+        with session(binary_dir, transport, "console", ["--input", str(incoming), "--output", str(output)], device) as guest:
+            guest.start(2)
+            size = guest.submit(0, [(0x4000, bytes(128), True)])
+            assert guest.read(0x4000, size) == incoming.read_bytes()
+        print("PASS console: QEMU received binary host input", flush=True)
+        with contextlib.ExitStack() as stack:
+            rx, tx = Path(directory) / "rx", Path(directory) / "tx"
+            for path in [rx, tx]:
+                os.mkfifo(path)
+            reader = os.open(tx, os.O_RDWR | os.O_NONBLOCK)
+            writer = os.open(rx, os.O_RDWR | os.O_NONBLOCK)
+            stack.callback(os.close, reader)
+            stack.callback(os.close, writer)
+            ports = Path(directory) / "ports.json"
+            ports.write_text(json.dumps([{"name": "data", "rx": str(rx), "tx": str(tx)}]))
+            device = "vhost-user-test-device-pci,virtio-id=3,num_vqs=6,config_size=12"
+            with session(binary_dir, transport, "console", ["--output", str(output), "--ports", str(ports)], device) as guest:
+                guest.start(6)
+                for port, event in [(0, 0), (0, 3), (1, 3), (1, 6)]:
+                    guest.submit(3, [(0x4000, struct.pack("<IHH", port, event, 1), False)])
+                events = []
+                for _ in range(6):
+                    size = guest.submit(2, [(0x4000, bytes(128), True)])
+                    events.append(guest.read(0x4000, size))
+                assert any(event[:8] == struct.pack("<IHH", 1, 7, 0) and event[8:] == b"data\0" for event in events), events
+                os.write(writer, b"to guest")
+                size = guest.submit(4, [(0x5000, bytes(128), True)])
+                assert guest.read(0x5000, size) == b"to guest"
+                guest.submit(5, [(0x6000, b"to host", False)])
+                def read_pipe():
+                    try:
+                        return os.read(reader, 128)
+                    except BlockingIOError:
+                        return None
+                assert wait_for(read_pipe, "named output pipe stayed empty") == b"to host"
+            print("PASS console: QEMU negotiated a named port and transferred both directions", flush=True)
 
 
 def filesystem(binary_dir, transport):

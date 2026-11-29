@@ -191,6 +191,8 @@ dependencies = [
  "interprocess",
  "log",
  "nix",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "vm-memory",

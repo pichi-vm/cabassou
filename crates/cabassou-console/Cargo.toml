@@ -8,7 +8,7 @@ description = "Reusable virtio-console backend"
 
 [features]
 default = []
-binary = ["dep:argh", "dep:env_logger", "dep:cabassou-protocol", "dep:cabassou-sandbox"]
+binary = ["dep:argh", "dep:env_logger", "dep:cabassou-protocol", "dep:cabassou-sandbox", "dep:serde", "dep:serde_json"]
 
 [[bin]]
 name = "cabassou-console"
@@ -16,6 +16,8 @@ path = "src/main.rs"
 required-features = ["binary"]
 
 [dependencies]
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 argh = { workspace = true, optional = true }
 env_logger = { workspace = true, optional = true }
 cabassou-protocol = { workspace = true, optional = true, features = ["standalone"] }
