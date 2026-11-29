@@ -30,10 +30,10 @@ jobs:
       - run: python scripts/check-boundaries.py
       - name: Install QEMU build dependencies on Linux
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libglib2.0-dev libpixman-1-dev ninja-build python3-venv
+        run: sudo apt-get update && sudo apt-get install -y libglib2.0-dev libpixman-1-dev ninja-build python3-venv cpio
       - name: Install QEMU build dependencies on macOS
         if: runner.os == 'macOS'
-        run: brew install glib pixman ninja pkgconf
+        run: brew install glib pixman ninja pkgconf cpio
       - uses: actions/cache@v4
         if: runner.os != 'Windows'
         id: qemu
@@ -45,8 +45,26 @@ jobs:
         run: bash scripts/build-qemu.sh "$HOME/.cache/cabassou-qemu"
       - name: Build standalone backends
         run: cargo build --workspace --exclude snuffler --all-features
-      - name: QEMU device integration
+      - name: QEMU queue and register integration
         if: runner.os != 'Windows'
         run: python3 tests/qemu.py
+      - name: Build Linux guest probes and report validator
+        if: runner.os != 'Windows'
+        run: |
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          cargo build -p snuffler --example validate_devices
+          cargo build -p snuffler --bin snuffler --release --target x86_64-unknown-linux-musl
+          cargo build -p snuffler --bin snuffler --release --target aarch64-unknown-linux-musl
+      - name: QEMU Linux driver integration
+        if: runner.os != 'Windows'
+        run: |
+          python3 tests/guest.py --arch x86_64 --transport pci --snuffler target/x86_64-unknown-linux-musl/release/snuffler
+          python3 tests/guest.py --arch aarch64 --transport pci --snuffler target/aarch64-unknown-linux-musl/release/snuffler
+          python3 tests/guest.py --arch aarch64 --transport mmio --snuffler target/aarch64-unknown-linux-musl/release/snuffler
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os != 'Windows'
+        with:
+          name: qemu-guest-${{ matrix.os }}
+          path: target/qemu-guest
       # Stock QEMU has no ALPC vhost-user binding. Windows executes native
       # transport and library tests above; it is not labelled QEMU-qualified.

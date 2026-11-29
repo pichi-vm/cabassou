@@ -9,3 +9,40 @@ its Windows ALPC binding, and native sandbox mechanisms. Device libraries do
 not depend on a VMM. Integration tests use QEMU.
 
 This workspace is under development; published APIs are not yet stable.
+
+`snuffler` is the Linux guest probe and shared report schema. Its device and
+benchmark probes are independent of the VMM. Existing `dillo.*` kernel command
+line options and report delimiters retain their spelling for existing consumers.
+Run it only with disposable guest disks: the block checks write test patterns.
+
+The QEMU checks have two layers:
+
+- `tests/qemu.py` uses qtest to drive registers, virtqueues, configuration and
+  notifications directly, including named console ports and resize events.
+- `tests/guest.py` boots a pinned Linux kernel with snuffler as PID 1. Linux
+  drivers exercise all five devices, writable and read-only filesystem exports,
+  TCP/UDP and vsock echo, and block write/readback. The host validates the report
+  with snuffler's Rust schema, then checks guest and backend retirement.
+
+CI runs both layers on Linux and macOS with upstream QEMU 10.2.2. Guest boots
+cover x86 PCI, Arm PCI and Arm MMIO under TCG; their timings are not performance
+measurements. Windows runs native library, transport and sandbox checks. Stock
+QEMU has no ALPC binding, so these runs do not establish QEMU interoperability
+on Windows.
+
+For a local guest run, build the backends and report validator, then cross-build
+the static Linux probe using Rust's bundled linker:
+
+```sh
+cargo build --workspace --exclude snuffler --all-features
+cargo build -p snuffler --example validate_devices
+rustup target add x86_64-unknown-linux-musl
+cargo build -p snuffler --bin snuffler --release --target x86_64-unknown-linux-musl
+python3 tests/guest.py --arch x86_64 --transport pci --snuffler target/x86_64-unknown-linux-musl/release/snuffler
+```
+
+Install QEMU with its vhost-user frontends and `cpio` (GNU `gcpio` on macOS).
+Use `aarch64-unknown-linux-musl` with `--arch aarch64` for Arm; either `pci` or
+`mmio` selects the device transport. Kernels are checksum-verified release
+artifacts from Cloud Hypervisor's Linux tree. Console, backend and QEMU logs and
+the decoded report are retained under `target/qemu-guest` on success or failure.
