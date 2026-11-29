@@ -1,90 +1,46 @@
-// SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: Apache-2.0
-
-//! An owned input reader, with bounded buffering and no VM references.
-//! A blocked native stdin read must not hold up a device worker's shutdown.
-
+//! Input retained by the device owner, without a detached reader thread.
 use std::{
+    fmt,
     io::{self, Read},
-    sync::{Mutex, mpsc},
-    thread,
+    sync::Mutex,
 };
 
-const CHUNK: usize = 8192;
-const QUEUED_CHUNKS: usize = 8;
-#[derive(Debug)]
-pub(super) struct Input(Mutex<mpsc::Receiver<Vec<u8>>>);
-
+pub(super) struct Input(Mutex<Box<dyn Read + Send>>);
+impl fmt::Debug for Input {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Input").finish_non_exhaustive()
+    }
+}
 impl Input {
-    pub(super) fn new(
-        reader: impl Read + Send + 'static,
-        closed: impl FnOnce() + Send + 'static,
-    ) -> io::Result<Self> {
-        let (sender, receiver) = mpsc::sync_channel(QUEUED_CHUNKS);
-        thread::Builder::new()
-            .name("console-input".into())
-            .spawn(move || {
-                if let Err(error) = copy(reader, sender) {
-                    log::debug!("console input reader: {error}");
-                }
-                closed();
-            })?;
-        Ok(Self(Mutex::new(receiver)))
+    pub(super) fn new(reader: impl Read + Send + 'static) -> Self {
+        Self(Mutex::new(Box::new(reader)))
     }
-
     pub(super) fn closed() -> Self {
-        let (_, receiver) = mpsc::channel();
-        Self(Mutex::new(receiver))
+        Self::new(io::empty())
     }
-
     pub(super) fn next(&self) -> io::Result<Option<Vec<u8>>> {
+        let mut bytes = vec![0; 8192];
         match self
             .0
             .lock()
             .map_err(|_| io::Error::other("console input lock poisoned"))?
-            .try_recv()
+            .read(&mut bytes)
         {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(mpsc::TryRecvError::Empty) => Ok(None),
-            Err(mpsc::TryRecvError::Disconnected) => Err(io::ErrorKind::UnexpectedEof.into()),
-        }
-    }
-}
-
-fn copy(mut reader: impl Read, sender: mpsc::SyncSender<Vec<u8>>) -> io::Result<()> {
-    let mut bytes = [0; CHUNK];
-    loop {
-        match reader.read(&mut bytes) {
-            Ok(0) => return Ok(()),
+            Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(count) => {
-                if sender.send(bytes[..count].to_vec()).is_err() {
-                    return Ok(());
-                }
+                bytes.truncate(count);
+                Ok(Some(bytes))
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn binary_input_has_bounded_chunks_and_survives_backpressure() {
-        let bytes: Vec<_> = (0..CHUNK * (QUEUED_CHUNKS + 2) + 3)
-            .map(|n| n as u8)
-            .collect();
-        let sent = bytes.clone();
-        let (sender, receiver) = mpsc::sync_channel(QUEUED_CHUNKS);
-        let writer = thread::spawn(move || copy(io::Cursor::new(sent), sender));
-        let mut received = Vec::new();
-        while let Ok(chunk) = receiver.recv() {
-            assert!(chunk.len() <= CHUNK);
-            received.extend_from_slice(&chunk);
-        }
-        writer.join().unwrap().unwrap();
-        assert_eq!(received, bytes);
     }
 }

@@ -34,10 +34,8 @@
 //! See `DESIGN-named-ports.md` and `PLAN-named-ports.md` in this crate.
 mod control;
 mod input;
-pub mod liveness;
 pub mod pipe;
 pub mod resize;
-pub mod stdio;
 
 mod size;
 pub use size::ConsoleSize;
@@ -163,11 +161,31 @@ enum OutputMessage {
 }
 
 /// The unnamed port's owned host streams. Instances never share process-global
-/// input or output. Stream pumps hold bytes and host I/O only, never guest RAM.
+/// input or output. The output pump retains at most 16 queue batches and joins
+/// when its owner drops. The input is polled by the device's RX worker.
+///
+/// Input must return `WouldBlock` when no data is available. Supplied writers
+/// must eventually complete or fail; shutdown waits for their outstanding I/O.
 #[derive(Debug)]
 pub struct ConsoleIo {
     input: input::Input,
-    output: mpsc::Sender<OutputMessage>,
+    output: Output,
+}
+
+#[derive(Debug)]
+struct Output {
+    sender: Option<mpsc::SyncSender<OutputMessage>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+impl Drop for Output {
+    fn drop(&mut self) {
+        drop(self.sender.take());
+        if let Some(thread) = self.thread.take() {
+            if thread.join().is_err() {
+                log::error!("console output worker panicked");
+            }
+        }
+    }
 }
 
 impl ConsoleIo {
@@ -175,32 +193,30 @@ impl ConsoleIo {
         input: impl io::Read + Send + 'static,
         output: impl Write + Send + 'static,
     ) -> io::Result<Self> {
-        Self::with_close(input, output, || {})
-    }
-
-    pub(crate) fn with_close(
-        input: impl io::Read + Send + 'static,
-        output: impl Write + Send + 'static,
-        closed: impl FnOnce() + Send + 'static,
-    ) -> io::Result<Self> {
-        let (sender, receiver) = mpsc::channel();
-        thread::Builder::new()
+        let (sender, receiver) = mpsc::sync_channel(16);
+        let thread = thread::Builder::new()
             .name("console-output".into())
             .spawn(move || {
                 pump_output(&receiver, &mut BufWriter::with_capacity(128 * 1024, output));
             })?;
         Ok(Self {
-            input: input::Input::new(input, closed)?,
-            output: sender,
+            input: input::Input::new(input),
+            output: Output {
+                sender: Some(sender),
+                thread: Some(thread),
+            },
         })
     }
 
     /// A console whose host ends are closed, useful when only named ports run.
     pub fn closed() -> Self {
-        let (output, _) = mpsc::channel();
+        let (sender, _) = mpsc::sync_channel(16);
         Self {
             input: input::Input::closed(),
-            output,
+            output: Output {
+                sender: Some(sender),
+                thread: None,
+            },
         }
     }
 
@@ -210,13 +226,25 @@ impl ConsoleIo {
 
     pub(crate) fn write(&self, bytes: Vec<u8>) {
         if !bytes.is_empty() {
-            let _ = self.output.send(OutputMessage::Data(bytes));
+            let _ = self
+                .output
+                .sender
+                .as_ref()
+                .unwrap()
+                .send(OutputMessage::Data(bytes));
         }
     }
 
     pub fn flush(&self) {
         let (sender, receiver) = mpsc::channel();
-        if self.output.send(OutputMessage::Flush(sender)).is_ok() {
+        if self
+            .output
+            .sender
+            .as_ref()
+            .unwrap()
+            .send(OutputMessage::Flush(sender))
+            .is_ok()
+        {
             let _ = receiver.recv();
         }
     }
@@ -1741,11 +1769,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn port_rx_worker_moves_bytes_then_closes_on_eof() {
-        use std::os::fd::IntoRawFd;
-
         let (read_end, write_end) = nix::unistd::pipe().expect("pipe");
         nix::unistd::write(&write_end, b"hello").expect("host write");
-        let end = pipe::PipeEnd::adopt("build", pipe::Direction::Rx, read_end.into_raw_fd() as u64)
+        let end = pipe::PipeEnd::nonblocking("build", pipe::Direction::Rx, read_end.into())
             .expect("adopt");
 
         let tq = TestQueue::new(1, 16, true);
@@ -1781,12 +1807,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn port_tx_worker_writes_guest_bytes_to_the_pipe() {
-        use std::os::fd::IntoRawFd;
-
         let (read_end, write_end) = nix::unistd::pipe().expect("pipe");
-        let end =
-            pipe::PipeEnd::adopt("build", pipe::Direction::Tx, write_end.into_raw_fd() as u64)
-                .expect("adopt");
+        let end = pipe::PipeEnd::nonblocking("build", pipe::Direction::Tx, write_end.into())
+            .expect("adopt");
 
         let tq = TestQueue::new(1, 16, false);
         tq.put(0, b"from guest\0\0\0\0\0\0");
