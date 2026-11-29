@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["diagnostics/winx"]
 
 [workspace.package]
 version = "0.1.0"
@@ -38,3 +39,6 @@ missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 all = "warn"
+
+[patch.crates-io]
+winx = { path = "diagnostics/winx" }
