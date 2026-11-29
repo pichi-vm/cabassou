@@ -3,42 +3,21 @@
 
 // SPDX-License-Identifier: Apache-2.0
 
-//! Unix domain socket backend for virtio-vsock.
-
+//! Byte-stream backend; the executable supplies the port connector.
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-
-/// Open the configured port endpoint with bounded connect and data I/O. This
-/// runs in the resource owner; the worker receives only the connected stream.
-pub fn connect_port(directory: &Path, port: u32) -> std::io::Result<UnixStream> {
-    let address = socket2::SockAddr::unix(directory.join(format!("{port}.sock")))?;
-    let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
-    socket.connect_timeout(&address, std::time::Duration::from_secs(5))?;
-    socket.set_read_timeout(Some(std::time::Duration::from_millis(25)))?;
-    socket.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
-    Ok(std::os::fd::OwnedFd::from(socket).into())
-}
 
 use crate::csm::VsockBackend;
 
-/// A vsock backend that maps each guest port to a Unix domain socket file.
-///
-/// When the guest connects to port N, the backend connects to `uds_dir/N.sock`.
-pub(crate) struct UdsBackend {
-    connect: Box<dyn FnMut(u32) -> std::io::Result<UnixStream> + Send>,
-    streams: HashMap<(u32, u32), UnixStream>,
+/// Connected streams are retained until reset or connection closure.
+pub(crate) struct Streams<S> {
+    connect: Box<dyn FnMut(u32) -> std::io::Result<S> + Send>,
+    streams: HashMap<(u32, u32), S>,
 }
 
-impl UdsBackend {
-    /// Create a new UDS backend with the given directory for socket files.
-    pub(crate) fn new(uds_dir: PathBuf) -> Self {
-        Self::with_connector(move |port| connect_port(&uds_dir, port))
-    }
-
+impl<S> Streams<S> {
     pub(crate) fn with_connector(
-        connect: impl FnMut(u32) -> std::io::Result<UnixStream> + Send + 'static,
+        connect: impl FnMut(u32) -> std::io::Result<S> + Send + 'static,
     ) -> Self {
         Self {
             connect: Box::new(connect),
@@ -47,7 +26,7 @@ impl UdsBackend {
     }
 }
 
-impl VsockBackend for UdsBackend {
+impl<S: Read + Write + Send> VsockBackend for Streams<S> {
     fn reset(&mut self) {
         self.streams.clear();
     }
@@ -55,12 +34,12 @@ impl VsockBackend for UdsBackend {
     fn on_connection_request(&mut self, local_port: u32, peer_port: u32) -> bool {
         match (self.connect)(local_port) {
             Ok(stream) => {
-                log::info!("vsock-uds: connected port {local_port}:{peer_port}");
+                log::info!("vsock: connected port {local_port}:{peer_port}");
                 self.streams.insert((local_port, peer_port), stream);
                 true
             }
             Err(e) => {
-                log::warn!("vsock-uds: failed to connect port {local_port}:{peer_port}: {e}");
+                log::warn!("vsock: failed to connect port {local_port}:{peer_port}: {e}");
                 false
             }
         }
@@ -70,14 +49,13 @@ impl VsockBackend for UdsBackend {
         if let Some(stream) = self.streams.get_mut(&(local_port, peer_port))
             && let Err(e) = stream.write_all(data)
         {
-            log::warn!("vsock-uds: write failed for {local_port}:{peer_port}: {e}");
+            log::warn!("vsock: write failed for {local_port}:{peer_port}: {e}");
         }
     }
 
     fn on_connection_closed(&mut self, local_port: u32, peer_port: u32) {
-        if let Some(stream) = self.streams.remove(&(local_port, peer_port)) {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-            log::info!("vsock-uds: closed connection {local_port}:{peer_port}");
+        if self.streams.remove(&(local_port, peer_port)).is_some() {
+            log::info!("vsock: closed connection {local_port}:{peer_port}");
         }
     }
 

@@ -20,10 +20,7 @@
 
 mod csm;
 mod packet;
-#[cfg(unix)]
-mod uds;
-#[cfg(unix)]
-pub use uds::connect_port;
+mod stream;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,7 +30,8 @@ use cabassou_virtio::queue::{Queue, QueueMemory, VIRTQ_DESC_F_WRITE};
 use cabassou_virtio::shared::Interrupt;
 use cabassou_virtio::{ActivateError, Kick, VirtioMemory, VirtioRunToken};
 
-use crate::csm::{ConnectionManager, VsockBackend};
+use crate::csm::ConnectionManager;
+use crate::csm::VsockBackend;
 use crate::packet::{VSOCK_HEADER_LEN, VsockPacket};
 
 /// VIRTIO_F_VERSION_1 from the virtio 1.x spec.
@@ -64,30 +62,19 @@ impl std::fmt::Debug for VirtioVsock {
 }
 
 impl VirtioVsock {
-    /// Create a vsock device that bridges guest connections to host Unix
-    /// sockets under `uds_path` (guest port N → `<uds_path>/N.sock`).
-    #[cfg(unix)]
-    pub fn new(guest_cid: u64, uds_path: std::path::PathBuf) -> Self {
-        Self::new_with_backend(guest_cid, Box::new(uds::UdsBackend::new(uds_path)))
-    }
-
-    /// Use a port-scoped resource authority. Returned streams must have bounded
-    /// read/write timeouts, as those operations hold the connection-state lock.
-    #[cfg(unix)]
-    pub fn with_connector(
+    /// Bridge guest ports through a configured connector. Streams must provide
+    /// bounded reads/writes so idle peers yield the connection-state lock.
+    pub fn new<S: std::io::Read + std::io::Write + Send + 'static>(
         guest_cid: u64,
-        connect: impl FnMut(u32) -> std::io::Result<std::os::unix::net::UnixStream> + Send + 'static,
+        connect: impl FnMut(u32) -> std::io::Result<S> + Send + 'static,
     ) -> Self {
         Self::new_with_backend(
             guest_cid,
-            Box::new(uds::UdsBackend::with_connector(connect)),
+            Box::new(stream::Streams::with_connector(connect)),
         )
     }
 
     /// Create a vsock device with a caller-supplied backend (used by tests).
-    // The only non-test caller is the unix-gated `new`; on non-unix this is
-    // reachable solely from `#[cfg(test)]` code.
-    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn new_with_backend(guest_cid: u64, backend: Box<dyn VsockBackend>) -> Self {
         Self {
             guest_cid,
@@ -477,7 +464,13 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let listener = UnixListener::bind(root.path().join("5678.sock")).unwrap();
-        let mut device = VirtioVsock::new(3, root.path().into());
+        let path = root.path().to_owned();
+        let mut device = VirtioVsock::new(3, move |port| {
+            let stream = std::os::unix::net::UnixStream::connect(path.join(format!("{port}.sock")))?;
+            stream.set_read_timeout(Some(Duration::from_millis(25)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+            Ok(stream)
+        });
         let mut request = VsockPacket::new_reply(VSOCK_OP_REQUEST, 3, VSOCK_HOST_CID, 1234, 5678);
         request.buf_alloc = 65536;
         device

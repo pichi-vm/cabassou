@@ -31,8 +31,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let policy = Policy::new()
         .directory(&directory, false)?
         .network(cabassou_sandbox::Network::Unix);
-    #[cfg(unix)]
-    let device = cabassou_vsock::VirtioVsock::new(args.cid, directory);
+    let device = cabassou_vsock::VirtioVsock::new(args.cid, move |port| {
+        let address = socket2::SockAddr::unix(directory.join(format!("{port}.sock")))?;
+        let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+        socket.connect_timeout(&address, std::time::Duration::from_secs(5))?;
+        socket.set_read_timeout(Some(std::time::Duration::from_millis(25)))?;
+        socket.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
+        Ok(socket)
+    });
     #[cfg(unix)]
     let channel = cabassou_protocol::unix::listen_once(&args.socket)?;
     #[cfg(windows)]
