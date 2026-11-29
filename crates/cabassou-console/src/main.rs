@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 use argh::FromArgs;
-use cabassou_protocol::Server;
+use cabassou_protocol::program::{self, Prepared};
 use cabassou_sandbox::Policy;
 use std::{io, path::PathBuf};
 
 #[derive(FromArgs)]
 /// Standalone virtio-console vhost-user backend.
 struct Args {
-    /// unix socket accepting one frontend
+    /// endpoint: Unix socket or Windows ALPC rendezvous file
     #[argh(option)]
     socket: PathBuf,
     /// file supplying input (EOF when omitted)
@@ -17,36 +17,43 @@ struct Args {
     #[argh(option)]
     output: PathBuf,
 }
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> io::Result<()> {
     env_logger::init();
     let args: Args = argh::from_env();
-    let input: Box<dyn io::Read + Send> = match args.input {
-        Some(path) => Box::new(std::fs::File::open(path)?),
-        None => Box::new(io::empty()),
-    };
-    let output = std::fs::File::create(args.output)?;
-    let policy = Policy::new();
-    #[cfg(unix)]
-    let channel = cabassou_protocol::unix::listen_once(&args.socket)?;
-    #[cfg(windows)]
-    return Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "use an ALPC endpoint on Windows",
-    )
-    .into());
-    #[cfg(unix)]
-    {
-        // SAFETY: this dedicated executable has not started worker threads.
-        #[allow(unsafe_code)]
-        let _restricted = unsafe { policy.restrict()? };
-        let console = cabassou_console::ConsoleIo::new(input, output)?;
-        let device = cabassou_console::VirtioConsole::new(console);
-        // SAFETY: the local frontend owns stable shared RAM for the session;
-        // the binary accepts the vhost-user backing and aliasing contract.
-        #[allow(unsafe_code)]
-        unsafe {
-            Server::new(device).serve(channel)?;
-        }
-        Ok(())
+    let endpoint = args.socket.clone();
+    // SAFETY: this is the dedicated entry point. The local frontend owns
+    // stable shared RAM and accepts the vhost-user aliasing contract.
+    #[allow(unsafe_code)]
+    unsafe {
+        program::run(
+            &endpoint,
+            || {
+                let mut files = Vec::new();
+                if let Some(path) = &args.input {
+                    files.push(std::fs::File::open(path)?);
+                }
+                files.push(std::fs::File::create(&args.output)?);
+                Ok(Prepared {
+                    config: args.input.is_some(),
+                    files,
+                    policy: Policy::new(),
+                })
+            },
+            |has_input, files| {
+                let mut files = files.into_iter();
+                let input: Box<dyn io::Read + Send> = if has_input {
+                    Box::new(files.next().ok_or(io::ErrorKind::InvalidInput)?)
+                } else {
+                    Box::new(io::empty())
+                };
+                let output = files.next().ok_or(io::ErrorKind::InvalidInput)?;
+                if files.next().is_some() {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                Ok(cabassou_console::VirtioConsole::new(
+                    cabassou_console::ConsoleIo::new(input, output)?,
+                ))
+            },
+        )
     }
 }
