@@ -55,6 +55,56 @@ fn duplicate(handle: BorrowedHandle<'_>) -> io::Result<OwnedHandle> {
     }
 }
 
+fn named_capability(name: &str) -> io::Result<Vec<Box<[u32]>>> {
+    struct Sids {
+        data: *mut PSID,
+        count: u32,
+    }
+    impl Drop for Sids {
+        fn drop(&mut self) {
+            if !self.data.is_null() {
+                // SAFETY: DeriveCapabilitySidsFromName owns each returned SID
+                // and its pointer array separately, all released by LocalFree.
+                unsafe {
+                    for index in 0..self.count as usize {
+                        LocalFree(*self.data.add(index));
+                    }
+                    LocalFree(self.data.cast());
+                }
+            }
+        }
+    }
+    let mut groups = Sids {
+        data: std::ptr::null_mut(),
+        count: 0,
+    };
+    let mut capabilities = Sids {
+        data: std::ptr::null_mut(),
+        count: 0,
+    };
+    let name = wide(OsStr::new(name));
+    // SAFETY: terminated input, valid outputs, then copy each SID into aligned
+    // owned storage before freeing the native allocations.
+    unsafe {
+        check(DeriveCapabilitySidsFromName(
+            name.as_ptr(),
+            &mut groups.data,
+            &mut groups.count,
+            &mut capabilities.data,
+            &mut capabilities.count,
+        ))?;
+        (0..capabilities.count as usize)
+            .map(|index| {
+                let sid = *capabilities.data.add(index);
+                let bytes = GetLengthSid(sid);
+                let mut copy = vec![0u32; (bytes as usize).div_ceil(4)].into_boxed_slice();
+                check(CopySid(bytes, copy.as_mut_ptr().cast(), sid))?;
+                Ok(copy)
+            })
+            .collect()
+    }
+}
+
 /// One private container identity and its executable. The child retains both.
 #[derive(Debug)]
 pub struct AppContainer {
@@ -378,6 +428,11 @@ impl AppContainer {
             .collect::<io::Result<Vec<_>>>()?;
         let handles: Vec<_> = inherited.iter().map(AsRawHandle::as_raw_handle).collect();
         let mut capability_sids = [[0u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(4)]; 2];
+        let loopback = if matches!(network, super::Network::Ip) {
+            named_capability("networkLoopback")?
+        } else {
+            Vec::new()
+        };
         let mut granted = Vec::new();
         if matches!(network, super::Network::Ip) {
             for (kind, sid) in [
@@ -399,6 +454,12 @@ impl AppContainer {
                 }
                 granted.push(SID_AND_ATTRIBUTES {
                     Sid: sid.as_mut_ptr().cast(),
+                    Attributes: SE_GROUP_ENABLED as u32,
+                });
+            }
+            for sid in &loopback {
+                granted.push(SID_AND_ATTRIBUTES {
+                    Sid: sid.as_ptr().cast_mut().cast(),
                     Attributes: SE_GROUP_ENABLED as u32,
                 });
             }

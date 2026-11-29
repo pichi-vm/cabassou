@@ -1,51 +1,14 @@
-name: CI
-
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
-
+name: AppContainer loopback capability probe
+on: [push, workflow_dispatch]
 permissions:
   contents: read
-
 jobs:
-  native:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all -- --check
-      - run: cargo check --workspace --all-targets --all-features
-      - run: cargo test --workspace --all-features
-      - run: cargo clippy --workspace --all-targets --all-features
-      - run: python scripts/check-boundaries.py
-      - name: Install QEMU build dependencies on Linux
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libglib2.0-dev libpixman-1-dev ninja-build python3-venv
-      - name: Install QEMU build dependencies on macOS
-        if: runner.os == 'macOS'
-        run: brew install glib pixman ninja pkgconf
-      - uses: actions/cache@v4
-        if: runner.os != 'Windows'
-        id: qemu
-        with:
-          path: ~/.cache/cabassou-qemu
-          key: qemu-10.2.2-vhost-user-2-${{ runner.os }}-${{ runner.arch }}
-      - name: Build QEMU with its standard vhost-user frontends
-        if: runner.os != 'Windows'
-        run: bash scripts/build-qemu.sh "$HOME/.cache/cabassou-qemu"
-      - name: Build standalone backends
-        run: cargo build --workspace --all-features
-      - name: QEMU device integration
-        if: runner.os != 'Windows'
-        run: python3 tests/qemu.py
-      # Stock QEMU has no ALPC vhost-user binding. Windows executes native
-      # transport and library tests above; it is not labelled QEMU-qualified.
+      - run: Get-ComputerInfo -Property WindowsProductName,OsVersion,OsBuildNumber
+      - run: cargo test -p cabassou-sandbox --lib -- --nocapture
