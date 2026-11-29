@@ -13,6 +13,7 @@
 //! responsibilities; see the repository's design rules and qualification gates.
 
 pub mod backing;
+pub mod gpt;
 
 use std::fs::File;
 use std::sync::{Arc, Mutex};

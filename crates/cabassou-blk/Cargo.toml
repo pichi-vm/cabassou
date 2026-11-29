@@ -9,7 +9,7 @@ description = "Reusable virtio-blk backend"
 
 [features]
 default = []
-binary = ["dep:argh", "dep:env_logger", "dep:cabassou-protocol", "dep:cabassou-sandbox"]
+binary = ["dep:argh", "dep:env_logger", "dep:cabassou-protocol", "dep:cabassou-sandbox", "dep:serde_json"]
 
 [[bin]]
 name = "cabassou-blk"
@@ -22,6 +22,11 @@ env_logger = { workspace = true, optional = true }
 cabassou-protocol = { workspace = true, optional = true }
 cabassou-sandbox = { workspace = true, optional = true }
 imago.workspace = true
+anyhow.workspace = true
+gpt.workspace = true
+uuid.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, optional = true }
 cabassou-virtio.workspace = true
 vm-memory.workspace = true
 log.workspace = true
