@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Startup shared by standalone device executables, outside the vhost-user
+//! wire protocol. The executable supplies its configuration, resources and
+//! sandbox policy; the reusable backend never acquires ambient resources.
+
+use cabassou_sandbox::Policy;
+use cabassou_virtio::lifecycle::Backend;
+use serde::{Serialize, de::DeserializeOwned};
+use std::{fs::File, io, path::Path};
+
+/// Resources acquired by the executable before entering its sandbox.
+#[derive(Debug)]
+pub struct Prepared<C> {
+    pub config: C,
+    pub files: Vec<File>,
+    pub policy: Policy,
+}
+
+/// Run one standalone backend. On Unix, `endpoint` is a socket pathname. On
+/// Windows it is a new rendezvous file containing the contained ALPC address.
+/// The Windows supervisor retains the AppContainer grants until the child exits.
+///
+/// `prepare` runs with the caller's authority. `construct` runs only after
+/// confinement, receiving the prepared files and configuration by ownership.
+///
+/// # Safety
+/// Call at the dedicated binary's single-threaded entry point, before adopting
+/// inherited handles. The launcher must control the environment and resource
+/// handle list. The frontend must satisfy [`crate::Server::serve`]'s shared
+/// memory contract.
+#[allow(unsafe_code)]
+pub unsafe fn run<C, B>(
+    endpoint: &Path,
+    prepare: impl FnOnce() -> io::Result<Prepared<C>>,
+    construct: impl FnOnce(C, Vec<File>) -> io::Result<B>,
+) -> io::Result<()>
+where
+    C: Serialize + DeserializeOwned,
+    B: Backend,
+{
+    #[cfg(unix)]
+    {
+        let Prepared {
+            config,
+            files,
+            policy,
+        } = prepare()?;
+        let channel = crate::unix::listen_once(endpoint)?;
+        // SAFETY: forwarded single-threaded entry contract.
+        let _restricted = unsafe { policy.restrict()? };
+        let backend = construct(config, files)?;
+        // SAFETY: forwarded shared-memory contract.
+        unsafe { crate::Server::new(backend).serve(channel) }
+    }
+    #[cfg(windows)]
+    // SAFETY: forwarded dedicated-entry and shared-memory contracts.
+    unsafe {
+        windows::run(endpoint, prepare, construct)
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use cabassou_sandbox::windows::{AppContainer, inherited_resources};
+    use std::{
+        io::{Seek, Write},
+        os::windows::io::{AsHandle, BorrowedHandle},
+        time::Duration,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Bootstrap<C> {
+        config: C,
+        frontend: Vec<u8>,
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) unsafe fn run<C, B>(
+        endpoint: &Path,
+        prepare: impl FnOnce() -> io::Result<Prepared<C>>,
+        construct: impl FnOnce(C, Vec<File>) -> io::Result<B>,
+    ) -> io::Result<()>
+    where
+        C: Serialize + DeserializeOwned,
+        B: Backend,
+    {
+        // SAFETY: called once at the binary's dedicated entry point.
+        if let Some(handles) = unsafe { inherited_resources()? } {
+            let mut files = handles.into_iter().map(File::from);
+            let mut ready = files.next().ok_or(io::ErrorKind::InvalidInput)?;
+            let bootstrap: Bootstrap<C> = serde_json::from_reader(std::io::stdin())?;
+            let listener = crate::alpc::Listener::bind(bootstrap.frontend)?;
+            serde_json::to_writer(&mut ready, &listener.address().endpoint)?;
+            ready.flush()?;
+            drop(ready);
+            let backend = construct(bootstrap.config, files.collect())?;
+            let channel = listener.accept()?;
+            // SAFETY: the executable forwards the frontend's RAM contract.
+            return unsafe { crate::Server::new(backend).serve(channel) };
+        }
+
+        let Prepared {
+            config,
+            files,
+            policy,
+        } = prepare()?;
+        let mut container = AppContainer::new(&std::env::current_exe()?)?;
+        let network = container.apply(policy)?;
+        // SAFETY: borrow the current-process pseudo handle only for token query.
+        let frontend =
+            unsafe { crate::alpc::identity(BorrowedHandle::borrow_raw(GetCurrentProcess()))? };
+        let mut bootstrap = tempfile::tempfile()?;
+        serde_json::to_writer(&mut bootstrap, &Bootstrap { config, frontend })?;
+        bootstrap.rewind()?;
+        let ready = File::create_new(endpoint)?;
+        struct Rendezvous<'a>(&'a Path);
+        impl Drop for Rendezvous<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0);
+            }
+        }
+        let _rendezvous = Rendezvous(endpoint);
+        let handles = std::iter::once(ready.as_handle())
+            .chain(files.iter().map(AsHandle::as_handle))
+            .collect::<Vec<_>>();
+        let child = container.spawn(
+            &std::env::args_os().skip(1).collect::<Vec<_>>(),
+            [
+                bootstrap.as_handle(),
+                std::io::stdout().as_handle(),
+                std::io::stderr().as_handle(),
+            ],
+            &handles,
+            network,
+        )?;
+        drop((ready, files, bootstrap));
+        loop {
+            match child.wait(Duration::from_secs(60)) {
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
+                result => {
+                    return if result?.success() {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other("contained device failed"))
+                    };
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+#[allow(unsafe_code)]
+mod tests {
+    use crate as cabassou_protocol;
+    use cabassou_sandbox::windows::{AppContainer, inherited_resources};
+    use std::{
+        fs::File,
+        io::Read,
+        os::windows::io::{AsHandle, BorrowedHandle},
+        time::Duration,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    #[test]
+    fn alpc_child() {
+        use std::io::Write;
+        // SAFETY: this exact test is the dedicated contained child entry.
+        let Some(mut resources) = (unsafe { inherited_resources() }).unwrap() else {
+            return;
+        };
+        let user: Vec<u8> = serde_json::from_reader(std::io::stdin()).unwrap();
+        let listener = cabassou_protocol::alpc::Listener::bind(user).unwrap();
+        let mut ready = File::from(resources.pop().unwrap());
+        writeln!(ready, "{}", listener.address().endpoint).unwrap();
+        drop(ready);
+        let channel = listener.accept_timeout(Duration::from_secs(10)).unwrap();
+        let mut message = channel.receive().unwrap();
+        let mut payload = String::new();
+        File::from(message.resources.pop().unwrap())
+            .read_to_string(&mut payload)
+            .unwrap();
+        assert_eq!(payload, "transferred file");
+        channel.send(b"contained", &[]).unwrap();
+        // Keep the session alive until the frontend has consumed the reply.
+        assert_eq!(channel.receive().unwrap().bytes, b"retire");
+    }
+
+    #[test]
+    fn contained_alpc_listener_accepts_frontend() {
+        use std::io::BufRead;
+        // SAFETY: borrow the current-process pseudo handle only for token query.
+        let user = unsafe {
+            cabassou_protocol::alpc::identity(BorrowedHandle::borrow_raw(GetCurrentProcess()))
+        }
+        .unwrap();
+        let mut config = tempfile::tempfile().unwrap();
+        serde_json::to_writer(&mut config, &user).unwrap();
+        std::io::Seek::rewind(&mut config).unwrap();
+        let (read, write) = std::io::pipe().unwrap();
+        let container = AppContainer::new(&std::env::current_exe().unwrap()).unwrap();
+        let stderr = std::io::stderr();
+        let child = container
+            .spawn(
+                &[
+                    "program::tests::alpc_child".into(),
+                    "--exact".into(),
+                    "--nocapture".into(),
+                ],
+                [config.as_handle(), stderr.as_handle(), stderr.as_handle()],
+                &[write.as_handle()],
+                cabassou_sandbox::Network::None,
+            )
+            .unwrap();
+        drop(write);
+        std::thread::scope(|scope| {
+            // Retire the child even if endpoint publication or ALPC stalls.
+            let reaper = scope.spawn(move || {
+                let result = child.wait(Duration::from_secs(15));
+                drop(child);
+                result
+            });
+            let mut endpoint = String::new();
+            std::io::BufReader::new(read)
+                .read_line(&mut endpoint)
+                .unwrap();
+            assert!(!endpoint.is_empty(), "contained listener did not start");
+            let channel = cabassou_protocol::alpc::Connection::connect_at(
+                &cabassou_protocol::alpc::Address {
+                    endpoint: endpoint.trim().into(),
+                },
+            )
+            .unwrap();
+            let mut payload = tempfile::tempfile().unwrap();
+            std::io::Write::write_all(&mut payload, b"transferred file").unwrap();
+            std::io::Seek::rewind(&mut payload).unwrap();
+            channel.send(b"file", &[payload.as_handle()]).unwrap();
+            assert_eq!(channel.receive().unwrap().bytes, b"contained");
+            channel.send(b"retire", &[]).unwrap();
+            assert!(reaper.join().unwrap().unwrap().success());
+        });
+    }
+}

@@ -245,6 +245,7 @@ name = "cabassou-protocol"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "cabassou-sandbox",
  "cabassou-virtio",
  "cc",
  "libc",
@@ -262,7 +263,6 @@ dependencies = [
 name = "cabassou-sandbox"
 version = "0.1.0"
 dependencies = [
- "cabassou-protocol",
  "cap-std",
  "landlock",
  "libc",

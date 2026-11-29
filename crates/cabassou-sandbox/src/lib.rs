@@ -16,7 +16,7 @@ pub enum Network {
 #[derive(Debug)]
 struct Directory {
     file: File,
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     path: PathBuf,
     writable: bool,
 }
@@ -45,13 +45,21 @@ impl Policy {
 
     pub fn directory(mut self, path: impl Into<PathBuf>, writable: bool) -> io::Result<Self> {
         let path = path.into().canonicalize()?;
-        let file = File::open(&path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options
+                .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        let file = options.open(&path)?;
         if !file.metadata()?.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
         self.directories.push(Directory {
             file,
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             path,
             writable,
         });

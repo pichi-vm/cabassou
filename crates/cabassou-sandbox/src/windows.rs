@@ -65,6 +65,15 @@ pub struct AppContainer {
 }
 
 impl AppContainer {
+    /// Apply the device executable's directory policy before child creation.
+    /// Returns the selected network authority for [`Self::spawn`].
+    pub fn apply(&mut self, policy: super::Policy) -> io::Result<super::Network> {
+        for directory in policy.directories {
+            self.allow_directory(&directory.path, directory.writable)?;
+        }
+        Ok(policy.network)
+    }
+
     pub fn new(executable: &Path) -> io::Result<Self> {
         let name = wide(std::ffi::OsStr::new(&format!(
             "cabassou.{}",
@@ -704,84 +713,5 @@ mod tests {
         assert!(!has_sid(&root, &sid));
         assert!(!has_sid(&File::open(moved.join("payload")).unwrap(), &sid));
         assert_eq!(std::fs::read(moved.join("payload")).unwrap(), b"data");
-    }
-
-    #[test]
-    fn alpc_child() {
-        use std::io::Write;
-        // SAFETY: this exact test is the dedicated contained child entry.
-        let Some(mut resources) = (unsafe { inherited_resources() }).unwrap() else {
-            return;
-        };
-        let user: Vec<u8> = serde_json::from_reader(std::io::stdin()).unwrap();
-        let listener = cabassou_protocol::alpc::Listener::bind(user).unwrap();
-        let mut ready = File::from(resources.pop().unwrap());
-        writeln!(ready, "{}", listener.address().endpoint).unwrap();
-        drop(ready);
-        let channel = listener.accept_timeout(Duration::from_secs(10)).unwrap();
-        let mut message = channel.receive().unwrap();
-        let mut payload = String::new();
-        File::from(message.resources.pop().unwrap())
-            .read_to_string(&mut payload)
-            .unwrap();
-        assert_eq!(payload, "transferred file");
-        channel.send(b"contained", &[]).unwrap();
-        // Keep the session alive until the frontend has consumed the reply.
-        assert_eq!(channel.receive().unwrap().bytes, b"retire");
-    }
-
-    #[test]
-    fn contained_alpc_listener_accepts_frontend() {
-        use std::io::BufRead;
-        // SAFETY: borrow the current-process pseudo handle only for token query.
-        let user = unsafe {
-            cabassou_protocol::alpc::identity(BorrowedHandle::borrow_raw(GetCurrentProcess()))
-        }
-        .unwrap();
-        let mut config = tempfile::tempfile().unwrap();
-        serde_json::to_writer(&mut config, &user).unwrap();
-        std::io::Seek::rewind(&mut config).unwrap();
-        let (read, write) = std::io::pipe().unwrap();
-        let container = AppContainer::new(&std::env::current_exe().unwrap()).unwrap();
-        let stderr = std::io::stderr();
-        let child = container
-            .spawn(
-                &[
-                    "windows::tests::alpc_child".into(),
-                    "--exact".into(),
-                    "--nocapture".into(),
-                ],
-                [config.as_handle(), stderr.as_handle(), stderr.as_handle()],
-                &[write.as_handle()],
-                super::super::Network::None,
-            )
-            .unwrap();
-        drop(write);
-        std::thread::scope(|scope| {
-            // Retire the child even if endpoint publication or ALPC stalls.
-            let reaper = scope.spawn(move || {
-                let result = child.wait(Duration::from_secs(15));
-                drop(child);
-                result
-            });
-            let mut endpoint = String::new();
-            std::io::BufReader::new(read)
-                .read_line(&mut endpoint)
-                .unwrap();
-            assert!(!endpoint.is_empty(), "contained listener did not start");
-            let channel = cabassou_protocol::alpc::Connection::connect_at(
-                &cabassou_protocol::alpc::Address {
-                    endpoint: endpoint.trim().into(),
-                },
-            )
-            .unwrap();
-            let mut payload = tempfile::tempfile().unwrap();
-            std::io::Write::write_all(&mut payload, b"transferred file").unwrap();
-            std::io::Seek::rewind(&mut payload).unwrap();
-            channel.send(b"file", &[payload.as_handle()]).unwrap();
-            assert_eq!(channel.receive().unwrap().bytes, b"contained");
-            channel.send(b"retire", &[]).unwrap();
-            assert!(reaper.join().unwrap().unwrap().success());
-        });
     }
 }

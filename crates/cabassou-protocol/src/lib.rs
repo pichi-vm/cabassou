@@ -9,6 +9,8 @@ use std::io;
 pub mod alpc;
 mod backend;
 mod native;
+#[cfg(feature = "standalone")]
+pub mod program;
 mod queue;
 mod ring;
 mod slot;

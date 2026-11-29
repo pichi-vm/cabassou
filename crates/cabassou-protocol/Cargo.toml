@@ -6,7 +6,12 @@ license.workspace = true
 repository.workspace = true
 description = "Vhost-user device server with Unix and Windows ALPC transports"
 
+[features]
+standalone = ["dep:cabassou-sandbox", "dep:tempfile"]
+
 [dependencies]
+cabassou-sandbox = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 cabassou-virtio.workspace = true
 vm-memory.workspace = true
 arc-swap = "1"
