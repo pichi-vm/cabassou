@@ -56,17 +56,20 @@ impl Endpoint {
         // Receiver calls accept only after the previous Incoming is dropped.
         #[allow(unsafe_code)]
         let connected = unsafe { ConnectNamedPipe(file.as_raw_handle(), std::ptr::null_mut()) };
-        if connected == 0 {
-            let error = io::Error::last_os_error();
-            match error.raw_os_error().map(|code| code as u32) {
-                Some(ERROR_PIPE_CONNECTED) => {}
-                Some(ERROR_NO_DATA) => {
-                    disconnect(file);
-                    return Err(io::ErrorKind::WouldBlock.into());
-                }
-                Some(ERROR_PIPE_LISTENING) => return Err(io::ErrorKind::WouldBlock.into()),
-                _ => return Err(error),
+        if connected != 0 {
+            // PIPE_NOWAIT success arms a disconnected instance for a new client;
+            // only ERROR_PIPE_CONNECTED below establishes a connection.
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_PIPE_CONNECTED) => {}
+            Some(ERROR_NO_DATA) => {
+                disconnect(file);
+                return Err(io::ErrorKind::WouldBlock.into());
             }
+            Some(ERROR_PIPE_LISTENING) => return Err(io::ErrorKind::WouldBlock.into()),
+            _ => return Err(error),
         }
         Ok(Incoming::Acquired(Connection(Arc::clone(file))))
     }
@@ -81,7 +84,12 @@ impl Read for Incoming {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Local(stream) => stream.read(bytes),
-            Self::Acquired(stream) => (&*stream.0).read(bytes),
+            Self::Acquired(stream) => match (&*stream.0).read(bytes) {
+                Err(error) if error.raw_os_error() == Some(ERROR_NO_DATA as i32) => {
+                    Err(io::ErrorKind::WouldBlock.into())
+                }
+                result => result,
+            },
         }
     }
 }

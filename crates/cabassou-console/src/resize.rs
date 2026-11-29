@@ -4,7 +4,9 @@
 //! Private native endpoint, polled by the existing virtio control worker.
 
 use crate::ConsoleSize;
-use interprocess::local_socket::{Listener, Stream, prelude::*};
+use interprocess::local_socket::Listener;
+#[cfg(unix)]
+use interprocess::local_socket::{Stream, prelude::*};
 use std::{
     io::{self, Read},
     sync::{
@@ -184,10 +186,25 @@ impl Receiver {
 }
 
 #[cfg(test)]
+#[cfg(windows)]
+#[path = "executable/resize.rs"]
+mod acquired;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use interprocess::local_socket::{GenericFilePath, ListenerNonblockingMode, ListenerOptions};
     use std::io::Write;
+
+    fn connect(path: &std::path::Path) -> io::Result<impl Write> {
+        #[cfg(unix)]
+        return Stream::connect(path.to_fs_name::<GenericFilePath>()?);
+        // Open directly so a busy pipe returns instead of waiting while this
+        // same test thread is responsible for polling the server.
+        #[cfg(windows)]
+        std::fs::File::options().read(true).write(true).open(path)
+    }
 
     #[test]
     fn fragmented_updates_and_stalled_clients_remain_bounded() -> io::Result<()> {
@@ -203,6 +220,7 @@ mod tests {
                 .ok_or_else(|| io::Error::other("temporary name"))?
                 .to_string_lossy()
         ));
+        #[cfg(unix)]
         let listener = ListenerOptions::new()
             .name(endpoint.as_path().to_fs_name::<GenericFilePath>()?)
             .nonblocking(ListenerNonblockingMode::Both)
@@ -210,17 +228,13 @@ mod tests {
         #[cfg(unix)]
         let mut receiver = Receiver::new(listener);
         #[cfg(windows)]
-        let mut receiver = {
-            let Listener::NamedPipe(listener) = listener;
-            Receiver::from_file(std::fs::File::from(
-                std::os::windows::io::OwnedHandle::from(listener),
-            ))?
-        };
+        let mut receiver = Receiver::from_file(acquired::acquire(&endpoint)?)?;
         let current = receiver.current();
         let mut receive = move || receiver.poll();
-        let mut first = Stream::connect(endpoint.as_path().to_fs_name::<GenericFilePath>()?)?;
+        let mut first = connect(&endpoint)?;
         first.write_all(&[44, 1])?; // 300 columns; rows have not arrived yet.
         assert_eq!(receive()?, None);
+        assert_eq!(receive()?, None); // An empty read must preserve the fragment.
         first.write_all(&[77, 0])?;
         let deadline = Instant::now() + Duration::from_secs(3);
         let size = loop {
@@ -234,12 +248,12 @@ mod tests {
         drop(first);
 
         // An abandoned partial message cannot hold the next caller forever.
-        let mut stalled = Stream::connect(endpoint.as_path().to_fs_name::<GenericFilePath>()?)?;
+        let mut stalled = connect(&endpoint)?;
         stalled.write_all(&[1])?;
         assert_eq!(receive()?, None);
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut next = loop {
-            match Stream::connect(endpoint.as_path().to_fs_name::<GenericFilePath>()?) {
+            match connect(&endpoint) {
                 Ok(stream) => break stream,
                 Err(_) if Instant::now() < deadline => {
                     assert_eq!(receive()?, None);
