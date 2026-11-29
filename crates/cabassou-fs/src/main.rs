@@ -35,12 +35,11 @@ fn main() -> std::io::Result<()> {
                 let root =
                     cap_std::fs::Dir::open_ambient_dir(&args.root, cap_std::ambient_authority())?;
                 Ok(Prepared {
-                    config: (args.tag, args.read_only),
-                    files: vec![root.into_std_file()],
+                    resources: ((args.tag, args.read_only), vec![root.into_std_file()]),
                     policy,
                 })
             },
-            |(tag, read_only): (String, bool), files| {
+            |((tag, read_only), files)| {
                 let [root]: [std::fs::File; 1] = files
                     .try_into()
                     .map_err(|_| std::io::ErrorKind::InvalidInput)?;

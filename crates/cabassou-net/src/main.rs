@@ -49,12 +49,11 @@ fn main() -> io::Result<()> {
                     .transpose()?
                     .unwrap_or_default();
                 Ok(Prepared {
-                    config: (mac, forwards),
-                    files: Vec::new(),
+                    resources: ((mac, forwards), Vec::<std::fs::File>::new()),
                     policy: Policy::new().network(cabassou_sandbox::Network::Ip),
                 })
             },
-            |(mac, forwards), files| {
+            |((mac, forwards), files)| {
                 if !files.is_empty() {
                     return Err(io::ErrorKind::InvalidInput.into());
                 }

@@ -54,7 +54,7 @@ fn main() -> io::Result<()> {
     }
 }
 
-fn prepare(args: Args) -> io::Result<Prepared<Backing>> {
+fn prepare(args: Args) -> io::Result<Prepared<(Backing, Vec<File>)>> {
     let (config, files) = match (&args.image, &args.gpt) {
         (Some(path), None) => {
             let file = std::fs::OpenOptions::new()
@@ -112,13 +112,12 @@ fn prepare(args: Args) -> io::Result<Prepared<Backing>> {
         }
     };
     Ok(Prepared {
-        config,
-        files,
+        resources: (config, files),
         policy: Policy::new(),
     })
 }
 
-fn construct(config: Backing, files: Vec<File>) -> io::Result<cabassou_blk::VirtioBlk> {
+fn construct((config, files): (Backing, Vec<File>)) -> io::Result<cabassou_blk::VirtioBlk> {
     let backing: Arc<dyn cabassou_blk::BlockBacking> = match config {
         Backing::Gpt {
             device_id,

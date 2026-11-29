@@ -39,12 +39,11 @@ fn main() -> io::Result<()> {
                     .directory(&directory, false)?
                     .network(cabassou_sandbox::Network::Unix);
                 Ok(Prepared {
-                    config: (args.cid, directory),
-                    files: Vec::new(),
+                    resources: ((args.cid, directory), Vec::<std::fs::File>::new()),
                     policy,
                 })
             },
-            |(cid, directory): (u64, PathBuf), files| {
+            |((cid, directory), files)| {
                 if !files.is_empty() {
                     return Err(io::ErrorKind::InvalidInput.into());
                 }

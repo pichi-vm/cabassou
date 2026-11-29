@@ -51,12 +51,11 @@ fn main() -> io::Result<()> {
                     files.push(resize::acquire(path)?);
                 }
                 Ok(Prepared {
-                    config: (args.input.is_some(), ports, args.resize.is_some()),
-                    files,
+                    resources: ((args.input.is_some(), ports, args.resize.is_some()), files),
                     policy: Policy::new(),
                 })
             },
-            |(has_input, ports, has_resize), files| {
+            |((has_input, ports, has_resize), files)| {
                 let mut files = files.into_iter();
                 let input: Box<dyn io::Read + Send> = if has_input {
                     Box::new(host_io::Input::new(

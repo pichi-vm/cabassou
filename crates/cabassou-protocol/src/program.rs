@@ -6,14 +6,16 @@
 
 use cabassou_sandbox::Policy;
 use cabassou_virtio::lifecycle::Backend;
+#[cfg(windows)]
 use serde::{Serialize, de::DeserializeOwned};
-use std::{fs::File, io, path::Path};
+#[cfg(windows)]
+use std::fs::File;
+use std::{io, path::Path};
 
 /// Resources acquired by the executable before entering its sandbox.
 #[derive(Debug)]
-pub struct Prepared<C> {
-    pub config: C,
-    pub files: Vec<File>,
+pub struct Prepared<R> {
+    pub resources: R,
     pub policy: Policy,
 }
 
@@ -29,35 +31,45 @@ pub struct Prepared<C> {
 /// inherited handles. The launcher must control the environment and resource
 /// handle list. The frontend must satisfy [`crate::Server::serve`]'s shared
 /// memory contract.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub unsafe fn run<R, B>(
+    endpoint: &Path,
+    prepare: impl FnOnce() -> io::Result<Prepared<R>>,
+    construct: impl FnOnce(R) -> io::Result<B>,
+) -> io::Result<()>
+where
+    B: Backend,
+{
+    let Prepared { resources, policy } = prepare()?;
+    let channel = crate::unix::listen_once(endpoint)?;
+    // SAFETY: forwarded dedicated-entry contract.
+    let _restricted = unsafe { policy.restrict()? };
+    let backend = construct(resources)?;
+    // SAFETY: forwarded shared-memory contract.
+    unsafe { crate::Server::new(backend).serve(channel) }
+}
+
+/// Run one backend in an AppContainer. Prepared resources consist of serializable
+/// configuration and owned files transferred to the contained process.
+///
+/// # Safety
+/// Call once at the dedicated executable entry point. The launcher controls the
+/// environment and inherited handles, and the frontend satisfies
+/// [`crate::Server::serve`]'s shared-memory contract.
+#[cfg(windows)]
 #[allow(unsafe_code)]
 pub unsafe fn run<C, B>(
     endpoint: &Path,
-    prepare: impl FnOnce() -> io::Result<Prepared<C>>,
-    construct: impl FnOnce(C, Vec<File>) -> io::Result<B>,
+    prepare: impl FnOnce() -> io::Result<Prepared<(C, Vec<File>)>>,
+    construct: impl FnOnce((C, Vec<File>)) -> io::Result<B>,
 ) -> io::Result<()>
 where
     C: Serialize + DeserializeOwned,
     B: Backend,
 {
-    #[cfg(unix)]
-    {
-        let Prepared {
-            config,
-            files,
-            policy,
-        } = prepare()?;
-        let channel = crate::unix::listen_once(endpoint)?;
-        // SAFETY: forwarded single-threaded entry contract.
-        let _restricted = unsafe { policy.restrict()? };
-        let backend = construct(config, files)?;
-        // SAFETY: forwarded shared-memory contract.
-        unsafe { crate::Server::new(backend).serve(channel) }
-    }
-    #[cfg(windows)]
     // SAFETY: forwarded dedicated-entry and shared-memory contracts.
-    unsafe {
-        windows::run(endpoint, prepare, construct)
-    }
+    unsafe { windows::run(endpoint, prepare, construct) }
 }
 
 #[cfg(windows)]
@@ -80,8 +92,8 @@ mod windows {
     #[allow(unsafe_code)]
     pub(super) unsafe fn run<C, B>(
         endpoint: &Path,
-        prepare: impl FnOnce() -> io::Result<Prepared<C>>,
-        construct: impl FnOnce(C, Vec<File>) -> io::Result<B>,
+        prepare: impl FnOnce() -> io::Result<Prepared<(C, Vec<File>)>>,
+        construct: impl FnOnce((C, Vec<File>)) -> io::Result<B>,
     ) -> io::Result<()>
     where
         C: Serialize + DeserializeOwned,
@@ -96,15 +108,14 @@ mod windows {
             serde_json::to_writer(&mut ready, &listener.address().endpoint)?;
             ready.flush()?;
             drop(ready);
-            let backend = construct(bootstrap.config, files.collect())?;
+            let backend = construct((bootstrap.config, files.collect()))?;
             let channel = listener.accept()?;
             // SAFETY: the executable forwards the frontend's RAM contract.
             return unsafe { crate::Server::new(backend).serve(channel) };
         }
 
         let Prepared {
-            config,
-            files,
+            resources: (config, files),
             policy,
         } = prepare()?;
         let mut container = AppContainer::new(&std::env::current_exe()?)?;
