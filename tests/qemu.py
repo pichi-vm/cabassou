@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise standalone backends through QEMU's real virtio PCI frontends.
+"""Exercise standalone backends through QEMU's real virtio PCI and MMIO frontends.
 
 qtest drives guest registers and RAM; it does not speak vhost-user. QEMU owns
 feature negotiation, memory export, queue configuration, kicks, and interrupts.
@@ -29,7 +29,9 @@ def wait_for(predicate, message, timeout=10):
 
 
 class Guest:
-    def __init__(self, path):
+    def __init__(self, path, transport):
+        self.transport = transport
+        self.ram_base = 0x40000000 if transport == "mmio" else 0
         self.socket = socket.socket(socket.AF_UNIX)
         self.socket.settimeout(10)
         self.socket.connect(str(path))
@@ -45,10 +47,15 @@ class Guest:
             assert reply.startswith("OK"), (line, reply)
             return reply[2:].strip()
 
+    def physical(self, address):
+        return address + self.ram_base if address < 64 * 1024 * 1024 else address
+
     def read(self, address, size):
+        address = self.physical(address)
         return bytes.fromhex(self.command(f"read {address:#x} {size:#x}").removeprefix("0x"))
 
     def write(self, address, data):
+        address = self.physical(address)
         self.command(f"write {address:#x} {len(data):#x} 0x{data.hex()}")
 
     def load(self, address, size):
@@ -64,6 +71,8 @@ class Guest:
         self.command(f"outl 0xcfc {value:#x}")
 
     def start(self, queue_count):
+        if self.transport == "mmio":
+            return self.start_mmio(queue_count)
         assert self.config(0) & 0xffff == 0x1af4
         self.config(0x20, 0x10000000)  # modern, 64-bit BAR4
         self.config(0x24, 0)
@@ -114,16 +123,52 @@ class Guest:
             self.store(self.common + 28, 1, 2)
         self.store(self.common + 20, 15, 1)
 
+    def start_mmio(self, queue_count):
+        windows = range(0x0a000000, 0x0a004000, 0x200)
+        populated = [base for base in windows
+                     if self.load(base, 4) == 0x74726976 and self.load(base + 8, 4)]
+        assert len(populated) == 1, populated
+        base = populated[0]
+        assert self.load(base + 4, 4) == 2
+        self.device_config = base + 0x100
+        self.store(base + 0x70, 0, 4)
+        self.store(base + 0x70, 3, 4)
+        features = []
+        for page in range(2):
+            self.store(base + 0x14, page, 4)
+            features.append(self.load(base + 0x10, 4))
+        assert features[1] & 1, features
+        for page, value in enumerate([features[0] & ((1 << 24) - 1), 1]):
+            self.store(base + 0x24, page, 4)
+            self.store(base + 0x20, value, 4)
+        self.store(base + 0x70, 11, 4)
+        assert self.load(base + 0x70, 4) == 11
+        for index in range(queue_count):
+            self.store(base + 0x30, index, 4)
+            assert self.load(base + 0x34, 4) >= 8
+            desc = self.physical(0x10000 * (index + 1))
+            avail, used = desc + 0x1000, desc + 0x2000
+            self.write(desc, bytes(128))
+            self.write(avail, bytes(32))
+            self.write(used, bytes(80))
+            self.store(base + 0x38, 8, 4)
+            for offset, address in [(0x80, desc), (0x90, avail), (0xa0, used)]:
+                self.store(base + offset, address & 0xffffffff, 4)
+                self.store(base + offset + 4, address >> 32, 4)
+            self.queues[index] = [desc, avail, used, base + 0x50, 0]
+            self.store(base + 0x44, 1, 4)
+        self.store(base + 0x70, 15, 4)
+
     def submit(self, index, buffers, wait=True):
         desc, avail, used, notify, sequence = self.queues[index]
         for number, (address, data, writable) in enumerate(buffers):
             self.write(address, data)
             flags = (2 if writable else 0) | (1 if number + 1 < len(buffers) else 0)
-            self.write(desc + 16 * number, struct.pack("<QIHH", address, len(data), flags, number + 1))
+            self.write(desc + 16 * number, struct.pack("<QIHH", self.physical(address), len(data), flags, number + 1))
         self.store(avail + 4 + 2 * (sequence % 8), 0, 2)
         sequence += 1
         self.store(avail + 2, sequence, 2)
-        self.store(notify, index, 2)
+        self.store(notify, index, 4 if self.transport == "mmio" else 2)
         self.queues[index][4] = sequence
         return self.wait_used(index) if wait else None
 
@@ -138,7 +183,7 @@ class Guest:
 
 
 @contextlib.contextmanager
-def session(binary_dir, kind, arguments, qemu_device):
+def session(binary_dir, transport, kind, arguments, qemu_device):
     with tempfile.TemporaryDirectory(prefix="cabassou-qemu-") as directory:
         root = Path(directory)
         backend_path, qtest_path = root / "vhost.sock", root / "qtest.sock"
@@ -155,19 +200,28 @@ def session(binary_dir, kind, arguments, qemu_device):
                 # while the CPU idles without touching the qtest-owned RAM.
                 firmware = bytearray(65536)
                 firmware[-16:-12] = b"\xfa\xf4\xeb\xfd"  # cli; hlt; jmp hlt
+                if transport == "mmio":
+                    firmware = struct.pack("<II", 0xd503207f, 0x17ffffff)  # wfi; b wfi
                 bios = root / "idle.bin"
                 bios.write_bytes(firmware)
+                address = ",addr=4" if transport == "pci" else ""
+                if transport == "mmio":
+                    qemu_device = qemu_device.replace("-pci", "-device").replace(",disable-legacy=on", "")
+                    qemu_device = qemu_device.replace("vhost-user-blk-device", "vhost-user-blk").replace("vhost-user-test-device-device", "vhost-user-test-device")
                 device_args = (["-netdev", "vhost-user,id=net,chardev=vu,vhostforce=on",
-                                "-device", qemu_device + ",netdev=net,addr=4"] if kind == "net"
-                               else ["-device", qemu_device + ",chardev=vu,addr=4"])
-                qemu = subprocess.Popen([shutil.which("qemu-system-x86_64"),
-                    "-machine", "q35,accel=tcg,memory-backend=mem", "-m", "64M",
+                                "-device", qemu_device + ",netdev=net" + address] if kind == "net"
+                               else ["-device", qemu_device + ",chardev=vu" + address])
+                machine = ([shutil.which("qemu-system-x86_64"), "-machine", "q35,accel=tcg,memory-backend=mem"]
+                           if transport == "pci" else
+                           [shutil.which("qemu-system-aarch64"), "-machine", "virt,gic-version=3,accel=tcg,memory-backend=mem",
+                            "-cpu", "cortex-a57", "-global", "virtio-mmio.force-legacy=false"])
+                qemu = subprocess.Popen([*machine, "-m", "64M",
                     "-object", f"memory-backend-file,id=mem,size=64M,mem-path={memory},share=on",
                     "-nodefaults", "-display", "none", "-bios", str(bios),
                     "-qtest", f"unix:{qtest_path},server=on,wait=off", "-qtest-log", "/dev/null",
                     "-chardev", f"socket,id=vu,path={backend_path}", *device_args], stdout=qemu_log, stderr=qemu_log)
                 wait_for(qtest_path.exists, "QEMU did not start")
-                guest = Guest(qtest_path)
+                guest = Guest(qtest_path, transport)
                 yield guest
             except BaseException:
                 for label, log in [("backend", backend_log), ("qemu", qemu_log)]:
@@ -186,11 +240,11 @@ def session(binary_dir, kind, arguments, qemu_device):
                             process.kill(); process.wait()
 
 
-def block(binary_dir):
+def block(binary_dir, transport):
     with tempfile.TemporaryDirectory() as directory:
         image = Path(directory) / "disk.raw"
         image.write_bytes(bytes(4096))
-        with session(binary_dir, "blk", ["--image", str(image)], "vhost-user-blk-pci,disable-legacy=on") as guest:
+        with session(binary_dir, transport, "blk", ["--image", str(image)], "vhost-user-blk-pci,disable-legacy=on") as guest:
             guest.start(1)
             pattern = bytes(range(256)) * 2
             guest.submit(0, [(0x4000, struct.pack("<IIQ", 1, 0, 0), False),
@@ -204,11 +258,11 @@ def block(binary_dir):
         print("PASS block: QEMU negotiated, wrote and read the raw backing", flush=True)
 
 
-def console(binary_dir):
+def console(binary_dir, transport):
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory) / "console"
         device = "vhost-user-test-device-pci,virtio-id=3,num_vqs=2,config_size=12"
-        with session(binary_dir, "console", ["--output", str(output)], device) as guest:
+        with session(binary_dir, transport, "console", ["--output", str(output)], device) as guest:
             guest.start(2)
             payload = b"QEMU console\x00\xff\n"
             guest.submit(1, [(0x4000, payload, False)])
@@ -216,10 +270,10 @@ def console(binary_dir):
         print("PASS console: QEMU generic frontend delivered binary console output", flush=True)
 
 
-def filesystem(binary_dir):
+def filesystem(binary_dir, transport):
     with tempfile.TemporaryDirectory() as directory:
         (Path(directory) / "hello").write_bytes(b"cabassou")
-        with session(binary_dir, "fs", ["--root", directory, "--tag", "share"], "vhost-user-fs-pci,tag=share") as guest:
+        with session(binary_dir, transport, "fs", ["--root", directory, "--tag", "share"], "vhost-user-fs-pci,tag=share") as guest:
             guest.start(2)
             def request(opcode, identity, body):
                 header = struct.pack("<IIQQIIII", 40 + len(body), opcode, identity, 1, 0, 0, 0, 0)
@@ -235,10 +289,10 @@ def filesystem(binary_dir):
         print("PASS filesystem: QEMU negotiated FUSE and looked up an acquired directory entry", flush=True)
 
 
-def network(binary_dir):
+def network(binary_dir, transport):
     mac = bytes.fromhex("020000000001")
     device = "virtio-net-pci,disable-legacy=on,mac=02:00:00:00:00:01"
-    with session(binary_dir, "net", ["--mac", "02:00:00:00:00:01"], device) as guest:
+    with session(binary_dir, transport, "net", ["--mac", "02:00:00:00:00:01"], device) as guest:
         guest.start(2)
         guest.submit(0, [(0x6000, bytes(2048), True)], wait=False)
         ethernet = b"\xff" * 6 + mac + b"\x08\x06"
@@ -253,7 +307,7 @@ def network(binary_dir):
     print("PASS network: QEMU frontend exchanged an ARP request and response", flush=True)
 
 
-def vsock(binary_dir):
+def vsock(binary_dir, transport):
     with tempfile.TemporaryDirectory() as directory:
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(str(Path(directory) / "1234.sock"))
@@ -268,7 +322,7 @@ def vsock(binary_dir):
             worker = threading.Thread(target=echo)
             worker.start()
             try:
-                with session(binary_dir, "vsock", ["--cid", "3", "--directory", directory], "vhost-user-vsock-pci,disable-legacy=on") as guest:
+                with session(binary_dir, transport, "vsock", ["--cid", "3", "--directory", directory], "vhost-user-vsock-pci,disable-legacy=on") as guest:
                     guest.start(3)
                     def packet(op, data=b""):
                         return struct.pack("<QQIIIHHIII", 3, 2, 4321, 1234, len(data), 1, op, 0, 65536, 0) + data
@@ -291,7 +345,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin-dir", type=Path, default=Path("target/debug"))
     parser.add_argument("--device", choices=["all", "block", "console", "filesystem", "network", "vsock"], default="all")
+    parser.add_argument("--transport", choices=["all", "pci", "mmio"], default="all")
     args = parser.parse_args()
     for test in [block, console, filesystem, network, vsock]:
         if args.device in ["all", test.__name__]:
-            test(args.bin_dir.resolve())
+            for transport in ["pci", "mmio"]:
+                if args.transport in ["all", transport]:
+                    print(f"{transport}: {test.__name__}", flush=True)
+                    test(args.bin_dir.resolve(), transport)

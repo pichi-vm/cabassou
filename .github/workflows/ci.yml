@@ -15,7 +15,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
@@ -27,12 +27,21 @@ jobs:
       - run: cargo test --workspace --all-features
       - run: cargo clippy --workspace --all-targets --all-features
       - run: python scripts/check-boundaries.py
-      - name: Install QEMU on Linux
+      - name: Install QEMU build dependencies on Linux
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86
-      - name: Install QEMU on macOS
+        run: sudo apt-get update && sudo apt-get install -y libglib2.0-dev libpixman-1-dev ninja-build python3-venv
+      - name: Install QEMU build dependencies on macOS
         if: runner.os == 'macOS'
-        run: brew list qemu || brew install qemu
+        run: brew install glib pixman ninja pkgconf
+      - uses: actions/cache@v4
+        if: runner.os != 'Windows'
+        id: qemu
+        with:
+          path: ~/.cache/cabassou-qemu
+          key: qemu-10.2.2-vhost-user-1-${{ runner.os }}-${{ runner.arch }}
+      - name: Build QEMU with its standard vhost-user frontends
+        if: runner.os != 'Windows'
+        run: bash scripts/build-qemu.sh "$HOME/.cache/cabassou-qemu"
       - name: Build standalone backends
         run: cargo build --workspace --all-features
       - name: QEMU device integration

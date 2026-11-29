@@ -168,7 +168,12 @@ fn peer_death_releases_queued_resources_and_preserves_listener() {
     let address = listener.address();
     let mut peer = Peer(
         std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::peer_process", "--ignored", "--nocapture"])
+            .args([
+                "--exact",
+                "alpc::tests::peer_process",
+                "--ignored",
+                "--nocapture",
+            ])
             .env("CHANNEL_ENDPOINT", address.endpoint)
             .spawn()
             .unwrap(),
