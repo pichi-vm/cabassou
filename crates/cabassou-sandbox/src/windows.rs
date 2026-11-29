@@ -783,9 +783,14 @@ mod tests {
             return;
         };
         assert!(resources.is_empty());
-        let address: std::net::SocketAddr = serde_json::from_reader(std::io::stdin()).unwrap();
-        let mut stream =
-            std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
+        let (address, allowed): (std::net::SocketAddr, bool) =
+            serde_json::from_reader(std::io::stdin()).unwrap();
+        let connection = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2));
+        if !allowed {
+            assert!(connection.is_err(), "network policy allowed host loopback");
+            return;
+        }
+        let mut stream = connection.unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
@@ -796,11 +801,19 @@ mod tests {
     }
 
     #[test]
-    fn network_policy_reaches_host_loopback() {
+    fn network_policy_controls_host_loopback() {
+        use super::super::Network;
+        for network in [Network::None, Network::Unix, Network::Ip] {
+            loopback_policy(network);
+        }
+    }
+
+    fn loopback_policy(network: super::super::Network) {
+        let allowed = matches!(network, super::super::Network::Ip);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let mut config = tempfile::tempfile().unwrap();
-        serde_json::to_writer(&mut config, &listener.local_addr().unwrap()).unwrap();
+        serde_json::to_writer(&mut config, &(listener.local_addr().unwrap(), allowed)).unwrap();
         std::io::Seek::rewind(&mut config).unwrap();
         let container = AppContainer::new(&std::env::current_exe().unwrap()).unwrap();
         let stderr = std::io::stderr();
@@ -813,7 +826,7 @@ mod tests {
                 ],
                 [config.as_handle(), stderr.as_handle(), stderr.as_handle()],
                 &[],
-                super::super::Network::Ip,
+                network,
             )
             .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -839,8 +852,8 @@ mod tests {
         }
         let status = child.wait(Duration::from_secs(3)).unwrap();
         assert!(
-            accepted && status.success(),
-            "contained network did not reach host loopback: {status}"
+            accepted == allowed && status.success(),
+            "host loopback: policy={network:?}, accepted={accepted}, child={status}"
         );
     }
 }
