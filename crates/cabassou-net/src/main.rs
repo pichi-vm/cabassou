@@ -20,48 +20,83 @@ struct Args {
     #[argh(option)]
     forwards: Option<PathBuf>,
 }
+type Config = ([u8; 6], Vec<cabassou_net::Forward>);
+
+#[path = "executable/forwards.rs"]
+mod forwards;
+#[cfg(windows)]
+#[path = "executable/sockets.rs"]
+mod sockets;
+
+impl Args {
+    fn prepare(self) -> io::Result<Prepared<(Config, forwards::Acquired)>> {
+        let bytes = self
+            .mac
+            .split(':')
+            .map(|part| u8::from_str_radix(part, 16))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io::Error::other)?;
+        let mac = bytes
+            .try_into()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "MAC needs six bytes"))?;
+        let forwards: Vec<cabassou_net::Forward> = self
+            .forwards
+            .map(|path| {
+                serde_json::from_reader(std::fs::File::open(path)?).map_err(io::Error::other)
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let acquired = forwards::Acquired::bind(&forwards)?;
+        Ok(Prepared {
+            resources: ((mac, forwards), acquired),
+            policy: Policy::new().network(cabassou_sandbox::Network::Ip),
+        })
+    }
+}
+
+fn construct(
+    (mac, forwards): Config,
+    acquired: forwards::Acquired,
+) -> io::Result<cabassou_net::VirtioNet> {
+    let network = Arc::new(acquired.into_network());
+    let backend = cabassou_net::UserNetBackend::prepare(forwards, network)?.start()?;
+    Ok(cabassou_net::VirtioNet::new(mac, Arc::new(backend)))
+}
+
 fn main() -> io::Result<()> {
     env_logger::init();
     let args: Args = argh::from_env();
     let endpoint = args.socket.clone();
-    // SAFETY: dedicated entry point; the frontend owns stable shared RAM
-    // and accepts the vhost-user aliasing contract.
+    #[cfg(windows)]
+    let _winsock = sockets::Startup::new()?;
+    // SAFETY: dedicated entry point; the frontend owns stable shared RAM and
+    // accepts the vhost-user aliasing contract. Only this binary's supervisor
+    // writes bootstrap records; Winsock remains initialized through retirement.
     #[allow(unsafe_code)]
     unsafe {
-        program::run(
+        #[cfg(unix)]
+        return program::run(
+            &endpoint,
+            || args.prepare(),
+            |(config, acquired)| construct(config, acquired),
+        );
+        #[cfg(windows)]
+        return program::run_with_transfer(
             &endpoint,
             || {
-                let bytes = args
-                    .mac
-                    .split(':')
-                    .map(|part| u8::from_str_radix(part, 16))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(io::Error::other)?;
-                let mac: [u8; 6] = bytes.try_into().map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "MAC needs six bytes")
-                })?;
-                let forwards: Vec<cabassou_net::Forward> = args
-                    .forwards
-                    .map(|path| {
-                        serde_json::from_reader(std::fs::File::open(path)?)
-                            .map_err(io::Error::other)
-                    })
-                    .transpose()?
-                    .unwrap_or_default();
+                let Prepared { resources, policy } = args.prepare()?;
                 Ok(Prepared {
-                    resources: ((mac, forwards), Vec::<std::fs::File>::new()),
-                    policy: Policy::new().network(cabassou_sandbox::Network::Ip),
+                    resources: (resources, Vec::new()),
+                    policy,
                 })
             },
-            |((mac, forwards), files)| {
+            |(config, acquired), child| Ok((config, acquired.transfer(child)?)),
+            |((config, records), files)| {
                 if !files.is_empty() {
                     return Err(io::ErrorKind::InvalidInput.into());
                 }
-                let backend =
-                    cabassou_net::UserNetBackend::prepare(forwards, Arc::new(host::HostNetwork))?
-                        .start()?;
-                Ok(cabassou_net::VirtioNet::new(mac, Arc::new(backend)))
+                construct(config, forwards::Acquired::import(records)?)
             },
-        )
+        );
     }
 }

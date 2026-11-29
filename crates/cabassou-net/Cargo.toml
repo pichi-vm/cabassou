@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 default = []
-binary = ["dep:argh", "dep:env_logger", "dep:cabassou-protocol", "dep:cabassou-sandbox", "dep:serde_json"]
+binary = ["dep:argh", "dep:env_logger", "dep:cabassou-protocol", "dep:cabassou-sandbox", "dep:serde_json", "dep:windows-sys"]
 
 [[bin]]
 name = "cabassou-net"
@@ -52,3 +52,6 @@ nix = { workspace = true }
 # isolated in `src/bridge/macos.rs`.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, optional = true, features = ["Win32_Networking_WinSock"] }
