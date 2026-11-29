@@ -101,15 +101,77 @@ pub(super) fn identity(process: BorrowedHandle<'_>) -> io::Result<Vec<u8>> {
     sid(|bytes, len| unsafe { wm_process_sid(process.as_raw_handle(), bytes, len) })
 }
 
+const MAX_ENDPOINT_UNITS: usize = 512;
+
+pub(super) fn address() -> io::Result<Address> {
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, Isolation::GetAppContainerNamedObjectPath, TOKEN_QUERY,
+        TokenIsAppContainer, TokenSessionId,
+    };
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    // SAFETY: query this process's token and copy the OS-provided namespace.
+    let prefix = unsafe {
+        let mut token = ptr::null_mut();
+        bool_result(OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY,
+            &mut token,
+        ))?;
+        let token = OwnedHandle::from_raw_handle(token);
+        let mut container = 0u32;
+        let mut len = 0u32;
+        bool_result(GetTokenInformation(
+            token.as_raw_handle(),
+            TokenIsAppContainer,
+            (&raw mut container).cast(),
+            size_of_val(&container) as u32,
+            &mut len,
+        ))?;
+        if container == 0 {
+            String::from("\\RPC Control")
+        } else {
+            let mut path = vec![0u16; MAX_ENDPOINT_UNITS];
+            bool_result(GetAppContainerNamedObjectPath(
+                token.as_raw_handle(),
+                ptr::null_mut(),
+                path.len() as u32,
+                path.as_mut_ptr(),
+                &mut len,
+            ))?;
+            let end = path
+                .iter()
+                .position(|unit| *unit == 0)
+                .ok_or(io::ErrorKind::InvalidData)?;
+            let path = String::from_utf16(&path[..end]).map_err(io::Error::other)?;
+            if path.starts_with('\\') {
+                format!("{path}\\RPC Control")
+            } else {
+                let mut session = 0u32;
+                bool_result(GetTokenInformation(
+                    token.as_raw_handle(),
+                    TokenSessionId,
+                    (&raw mut session).cast(),
+                    size_of_val(&session) as u32,
+                    &mut len,
+                ))?;
+                format!("\\Sessions\\{session}\\{path}\\RPC Control")
+            }
+        }
+    };
+    Ok(Address {
+        endpoint: format!("{prefix}\\vhost-alpc-{}", uuid::Uuid::new_v4().simple()),
+    })
+}
+
 fn endpoint(address: &Address) -> io::Result<Vec<u16>> {
-    let name = &address.endpoint;
-    if name.is_empty()
-        || name.len() > 63
-        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    let units = address.endpoint.encode_utf16().collect::<Vec<_>>();
+    if !address.endpoint.starts_with('\\')
+        || units.len() >= MAX_ENDPOINT_UNITS
+        || units.contains(&0)
     {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    Ok(name.encode_utf16().chain(Some(0)).collect())
+    Ok(units.into_iter().chain(Some(0)).collect())
 }
 
 #[derive(Debug)]
@@ -287,8 +349,8 @@ impl Port {
     }
 }
 
-const DESCRIPTOR_SIZE: usize = 8 + 128;
-const MAGIC: &[u8; 8] = b"WMALPC1\0";
+const DESCRIPTOR_SIZE: usize = 8 + 2 * MAX_ENDPOINT_UNITS;
+const MAGIC: &[u8; 8] = b"WMALPC2\0";
 
 pub(super) fn descriptor(address: &Address) -> io::Result<OwnedHandle> {
     let endpoint = endpoint(address)?;

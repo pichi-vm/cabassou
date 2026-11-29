@@ -26,7 +26,8 @@ use native::{Port, Received};
 pub const MAX_MESSAGE: usize = 60 * 1024;
 pub const MAX_RESOURCES: usize = 240;
 
-/// An endpoint address. The listener checks the kernel-supplied peer identity.
+/// An absolute Windows object-manager path. The listener checks the
+/// kernel-supplied peer identity.
 #[derive(Clone, Debug)]
 pub struct Address {
     pub endpoint: String,
@@ -149,9 +150,7 @@ pub struct Listener {
 
 impl Listener {
     pub fn bind(identity: Vec<u8>) -> io::Result<Self> {
-        let address = Address {
-            endpoint: format!("vhost-alpc-{}", uuid::Uuid::new_v4().simple()),
-        };
+        let address = native::address()?;
         let port = Arc::new(Port::listen(&address, &identity)?);
         let server = Arc::new(Server {
             port: Arc::clone(&port),

@@ -92,10 +92,11 @@ static PortAttributes port_attributes(void)
     return a;
 }
 
-static UNICODE_STRING port_name(const wchar_t *name, wchar_t *storage)
+static UNICODE_STRING port_name(const wchar_t *name)
 {
-    int count = swprintf(storage, 128, L"\\RPC Control\\%ls", name);
-    UNICODE_STRING value = {(USHORT)(count * 2), (USHORT)((count + 1) * 2), storage};
+    size_t count = wcslen(name);
+    // Rust validates the absolute path and its 512-unit bound before this call.
+    UNICODE_STRING value = {(USHORT)(count * 2), (USHORT)((count + 1) * 2), (PWSTR)name};
     return value;
 }
 
@@ -105,10 +106,10 @@ DWORD wm_listen(const wchar_t *name, const BYTE *sid, DWORD length, HANDLE *port
     BYTE *owner_sid = NULL;
     DWORD owner_length, error;
     LPWSTR owner = NULL, allowed = NULL;
-    wchar_t sddl[512], storage[128];
+    wchar_t sddl[512];
     PSECURITY_DESCRIPTOR descriptor = NULL;
     PortAttributes a = port_attributes();
-    UNICODE_STRING path = port_name(name, storage);
+    UNICODE_STRING path = port_name(name);
     OBJECT_ATTRIBUTES oa = {0};
     // Bounds precede any SID API: these APIs do not take a buffer length.
     if (length < 8 || length != 8u + 4u * sid[1] || !IsValidSid((PSID)sid))
@@ -137,8 +138,7 @@ out:
 
 DWORD wm_connect(const wchar_t *name, HANDLE *port)
 {
-    wchar_t storage[128];
-    UNICODE_STRING path = port_name(name, storage);
+    UNICODE_STRING path = port_name(name);
     PortAttributes a = port_attributes();
     a.flags |= 0x40000; // waitable client port for cancellable receive
     LARGE_INTEGER timeout = {.QuadPart = -300000000};
