@@ -10,6 +10,7 @@ pub enum Network {
     #[default]
     None,
     Unix,
+    /// IP networking, including connections to the host's loopback endpoints.
     Ip,
 }
 
