@@ -28,7 +28,8 @@ impl Drop for Mode {
 }
 
 pub struct Terminal {
-    pump: Pump,
+    // Field order joins the pump before restoring the terminal mode.
+    _pump: Pump,
     _mode: Mode,
 }
 impl Terminal {
@@ -58,7 +59,10 @@ impl Terminal {
         let pump = Pump::start(file, write)?;
         Ok((
             File::from(OwnedHandle::from(read)),
-            Some(Self { pump, _mode: mode }),
+            Some(Self {
+                _pump: pump,
+                _mode: mode,
+            }),
         ))
     }
 }
@@ -108,13 +112,6 @@ impl Drop for Pump {
         }
     }
 }
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        // Pump is the first field: its join completes before Mode restores input.
-        self.pump.stop.store(true, Ordering::Release);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
