@@ -933,6 +933,51 @@ mod tests {
     }
 
     #[test]
+    fn unix_socket_child_diagnostic() {
+        let Some(resources) = (unsafe { inherited_resources() }).unwrap() else {
+            return;
+        };
+        assert!(resources.is_empty());
+        let paths: Vec<std::path::PathBuf> = serde_json::from_reader(std::io::stdin()).unwrap();
+        for path in paths {
+            let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
+            let address = socket2::SockAddr::unix(&path).unwrap();
+            let result = socket.connect_timeout(&address, Duration::from_millis(500));
+            eprintln!("AF_UNIX {path:?}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn unix_socket_access_diagnostic() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("probe.sock");
+        let listener = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
+        listener.bind(&socket2::SockAddr::unix(&path).unwrap()).unwrap();
+        listener.listen(32).unwrap();
+        let canonical = root.path().canonicalize().unwrap().join("probe.sock");
+        for direct in [&path, &canonical] {
+            let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
+            eprintln!("AF_UNIX ordinary {direct:?}: {:?}", socket.connect_timeout(&socket2::SockAddr::unix(direct).unwrap(), Duration::from_millis(500)));
+        }
+        for writable in [false, true] {
+            for network in [super::super::Network::None, super::super::Network::Unix, super::super::Network::Ip] {
+                let mut config = tempfile::tempfile().unwrap();
+                serde_json::to_writer(&mut config, &[&path, &canonical]).unwrap();
+                std::io::Seek::rewind(&mut config).unwrap();
+                let mut container = AppContainer::new(&std::env::current_exe().unwrap()).unwrap();
+                container.allow_directory(root.path(), writable).unwrap();
+                let stderr = std::io::stderr();
+                eprintln!("AF_UNIX policy writable={writable}, network={network:?}");
+                let child = container.spawn(
+                    &["windows::tests::unix_socket_child_diagnostic".into(), "--exact".into(), "--nocapture".into()],
+                    [config.as_handle(), stderr.as_handle(), stderr.as_handle()], &[], network,
+                ).unwrap();
+                assert!(child.wait(Duration::from_secs(5)).unwrap().success());
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "diagnostic: ordinary inbound listener is denied"]
     fn network_policy_controls_host_loopback() {
         use super::super::Network;

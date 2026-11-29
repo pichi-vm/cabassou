@@ -273,6 +273,7 @@ dependencies = [
  "mio",
  "seccompiler",
  "serde_json",
+ "socket2",
  "tempfile",
  "uuid",
  "windows-sys 0.61.2",
