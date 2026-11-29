@@ -245,7 +245,11 @@ def block(binary_dir, transport):
     with tempfile.TemporaryDirectory() as directory:
         image = Path(directory) / "disk.raw"
         image.write_bytes(bytes(4096))
-        with session(binary_dir, transport, "blk", ["--image", str(image)], "vhost-user-blk-pci,disable-legacy=on") as guest:
+        # QEMU gates its specialized block frontend on Linux. Its generic
+        # frontend still exercises the same vhost-user and virtio queue paths.
+        device = ("vhost-user-test-device-pci,virtio-id=2,num_vqs=1,config_size=60"
+                  if sys.platform == "darwin" else "vhost-user-blk-pci,disable-legacy=on")
+        with session(binary_dir, transport, "blk", ["--image", str(image)], device) as guest:
             guest.start(1)
             pattern = bytes(range(256)) * 2
             guest.submit(0, [(0x4000, struct.pack("<IIQ", 1, 0, 0), False),
